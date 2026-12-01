@@ -15,7 +15,7 @@
 ## 2. Bewertung & Peer-Vergleich
 - **Forward KGV:** 9.2
 - **Sektor-Median:** 19.6
-- **Premium/Discount zum Sektor:** -52.9%
+- **Premium/Discount zum Sektor:** -53.2%
 - **PEG Ratio:** 0.37
 
 ## 3. Umsatzhistorie (letzte Jahre)

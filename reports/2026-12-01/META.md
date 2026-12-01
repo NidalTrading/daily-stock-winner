@@ -6,7 +6,7 @@
 - **Name:** Meta Platforms, Inc.
 - **Kurs:** $633.47
 - **Fair Value:** $989.80
-- **Upside:** 56.2%
+- **Upside:** 56.3%
 - **Umsatzwachstum (TTM):** 26.1%
 - **Forward Revenue (Konsens):** 21.9%
 - **Nettomarge:** 31.1%

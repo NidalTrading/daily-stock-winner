@@ -4,19 +4,19 @@
 
 ## 1. Unternehmensprofil & Trends
 - **Name:** Eli Lilly and Company
-- **Kurs:** $1376.94
+- **Kurs:** $1419.88
 - **Fair Value:** $1519.89
-- **Upside:** 10.4%
+- **Upside:** 7.0%
 - **Umsatzwachstum (TTM):** 38.6%
 - **Forward Revenue (Konsens):** 16.5%
 - **Nettomarge:** 31.9%
 - **ROE:** 86.0%
 
 ## 2. Bewertung & Peer-Vergleich
-- **Forward KGV:** 27.0
-- **Sektor-Median:** 19.2
-- **Premium/Discount zum Sektor:** +40.6%
-- **PEG Ratio:** 1.65
+- **Forward KGV:** 27.8
+- **Sektor-Median:** 19.4
+- **Premium/Discount zum Sektor:** +43.3%
+- **PEG Ratio:** 1.71
 
 ## 3. Umsatzhistorie (letzte Jahre)
 - 2022: $28.54B

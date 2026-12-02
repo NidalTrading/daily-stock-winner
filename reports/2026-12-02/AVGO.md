@@ -4,8 +4,8 @@
 
 ## 1. Unternehmensprofil & Trends
 - **Name:** Broadcom Inc.
-- **Kurs:** $341.86
-- **Fair Value:** $534.16
+- **Kurs:** $337.24
+- **Fair Value:** $526.94
 - **Upside:** 56.2%
 - **Umsatzwachstum (TTM):** 85.5%
 - **Forward Revenue (Konsens):** 64.7%
@@ -13,10 +13,10 @@
 - **ROE:** 44.2%
 
 ## 2. Bewertung & Peer-Vergleich
-- **Forward KGV:** 17.7
-- **Sektor-Median:** 19.6
-- **Premium/Discount zum Sektor:** -9.7%
-- **PEG Ratio:** 0.71
+- **Forward KGV:** 17.4
+- **Sektor-Median:** 19.5
+- **Premium/Discount zum Sektor:** -10.8%
+- **PEG Ratio:** 0.7
 
 ## 3. Umsatzhistorie (letzte Jahre)
 - 2022: $33.20B

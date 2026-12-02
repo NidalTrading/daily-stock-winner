@@ -4,8 +4,8 @@
 
 ## 1. Unternehmensprofil & Trends
 - **Name:** Comfort Systems USA, Inc.
-- **Kurs:** $1222.06
-- **Fair Value:** $1909.47
+- **Kurs:** $1240.98
+- **Fair Value:** $1939.04
 - **Upside:** 56.3%
 - **Umsatzwachstum (TTM):** 53.7%
 - **Forward Revenue (Konsens):** 26.9%
@@ -13,10 +13,10 @@
 - **ROE:** 58.6%
 
 ## 2. Bewertung & Peer-Vergleich
-- **Forward KGV:** 18.2
+- **Forward KGV:** 18.4
 - **Sektor-Median:** 19.6
-- **Premium/Discount zum Sektor:** -6.9%
-- **PEG Ratio:** 0.73
+- **Premium/Discount zum Sektor:** -6.1%
+- **PEG Ratio:** 0.74
 
 ## 3. Umsatzhistorie (letzte Jahre)
 - 2022: $4.14B

@@ -4,9 +4,9 @@
 
 ## 1. Unternehmensprofil & Trends
 - **Name:** Cboe Global Markets, Inc.
-- **Kurs:** $369.33
+- **Kurs:** $369.25
 - **Fair Value:** $364.31
-- **Upside:** -1.4%
+- **Upside:** -1.3%
 - **Umsatzwachstum (TTM):** 19.0%
 - **Forward Revenue (Konsens):** 3.5%
 - **Nettomarge:** 28.1%

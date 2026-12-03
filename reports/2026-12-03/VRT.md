@@ -4,19 +4,19 @@
 
 ## 1. Unternehmensprofil & Trends
 - **Name:** Vertiv Holdings, LLC
-- **Kurs:** $210.40
+- **Kurs:** $205.94
 - **Fair Value:** $308.56
-- **Upside:** 46.7%
+- **Upside:** 49.8%
 - **Umsatzwachstum (TTM):** 61.2%
 - **Forward Revenue (Konsens):** 33.1%
 - **Nettomarge:** 16.0%
 - **ROE:** 46.6%
 
 ## 2. Bewertung & Peer-Vergleich
-- **Forward KGV:** 21.3
+- **Forward KGV:** 20.9
 - **Sektor-Median:** 19.8
-- **Premium/Discount zum Sektor:** +7.8%
-- **PEG Ratio:** 0.85
+- **Premium/Discount zum Sektor:** +5.6%
+- **PEG Ratio:** 0.83
 
 ## 3. Umsatzhistorie (letzte Jahre)
 - 2022: $5.69B

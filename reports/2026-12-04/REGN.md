@@ -4,8 +4,8 @@
 
 ## 1. Unternehmensprofil & Trends
 - **Name:** Regeneron Pharmaceuticals, Inc.
-- **Kurs:** $1001.37
-- **Fair Value:** $1564.64
+- **Kurs:** $1018.84
+- **Fair Value:** $1591.94
 - **Upside:** 56.3%
 - **Umsatzwachstum (TTM):** 36.3%
 - **Forward Revenue (Konsens):** 7.6%
@@ -13,10 +13,10 @@
 - **ROE:** 14.9%
 
 ## 2. Bewertung & Peer-Vergleich
-- **Forward KGV:** 13.9
-- **Sektor-Median:** 19.2
-- **Premium/Discount zum Sektor:** -27.8%
-- **PEG Ratio:** 0.55
+- **Forward KGV:** 14.1
+- **Sektor-Median:** 19.4
+- **Premium/Discount zum Sektor:** -27.5%
+- **PEG Ratio:** 0.56
 
 ## 3. Umsatzhistorie (letzte Jahre)
 - 2022: $12.17B

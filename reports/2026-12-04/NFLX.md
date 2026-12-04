@@ -4,19 +4,19 @@
 
 ## 1. Unternehmensprofil & Trends
 - **Name:** Netflix, Inc.
-- **Kurs:** $59.78
-- **Fair Value:** $93.41
-- **Upside:** 56.2%
+- **Kurs:** $57.98
+- **Fair Value:** $90.59
+- **Upside:** 56.3%
 - **Umsatzwachstum (TTM):** 11.8%
 - **Forward Revenue (Konsens):** 10.7%
 - **Nettomarge:** 29.7%
 - **ROE:** 53.5%
 
 ## 2. Bewertung & Peer-Vergleich
-- **Forward KGV:** 15.9
-- **Sektor-Median:** 15.9
+- **Forward KGV:** 15.4
+- **Sektor-Median:** 15.4
 - **Premium/Discount zum Sektor:** +0.0%
-- **PEG Ratio:** 0.63
+- **PEG Ratio:** 0.62
 
 ## 3. Umsatzhistorie (letzte Jahre)
 - 2022: $31.62B

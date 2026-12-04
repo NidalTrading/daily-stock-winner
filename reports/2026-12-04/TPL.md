@@ -4,18 +4,18 @@
 
 ## 1. Unternehmensprofil & Trends
 - **Name:** Texas Pacific Land Corporation
-- **Kurs:** $273.84
+- **Kurs:** $279.70
 - **Fair Value:** $571.25
-- **Upside:** 108.6%
+- **Upside:** 104.2%
 - **Umsatzwachstum (TTM):** 34.6%
 - **Forward Revenue (Konsens):** 25.9%
 - **Nettomarge:** 60.7%
 - **ROE:** 37.1%
 
 ## 2. Bewertung & Peer-Vergleich
-- **Forward KGV:** 3.7
+- **Forward KGV:** 3.8
 - **Sektor-Median:** 15.4
-- **Premium/Discount zum Sektor:** -76.0%
+- **Premium/Discount zum Sektor:** -75.3%
 - **PEG Ratio:** 0.15
 
 ## 3. Umsatzhistorie (letzte Jahre)

@@ -4,19 +4,19 @@
 
 ## 1. Unternehmensprofil & Trends
 - **Name:** NVIDIA Corporation
-- **Kurs:** $150.57
-- **Fair Value:** $235.27
-- **Upside:** 56.3%
+- **Kurs:** $138.81
+- **Fair Value:** $216.89
+- **Upside:** 56.2%
 - **Umsatzwachstum (TTM):** 103.2%
 - **Forward Revenue (Konsens):** 71.1%
 - **Nettomarge:** 62.5%
 - **ROE:** 117.4%
 
 ## 2. Bewertung & Peer-Vergleich
-- **Forward KGV:** 9.1
+- **Forward KGV:** 8.4
 - **Sektor-Median:** 19.6
-- **Premium/Discount zum Sektor:** -53.6%
-- **PEG Ratio:** 0.36
+- **Premium/Discount zum Sektor:** -57.1%
+- **PEG Ratio:** 0.33
 
 ## 3. Umsatzhistorie (letzte Jahre)
 - 2023: $26.97B

@@ -43,6 +43,7 @@ for p in (RESULTS_DIR, REPORTS_BASE_DIR, REPORTS_DIR):
         os.remove(p)
 
 os.makedirs(RESULTS_DIR, exist_ok=True)
+os.makedirs(REPORTS_BASE_DIR, exist_ok=True)
 os.makedirs(REPORTS_DIR, exist_ok=True)
 
 TODAY = datetime.now().strftime("%Y-%m-%d")
@@ -1044,14 +1045,32 @@ def send_telegram(text):
 def send_whatsapp(text):
     if not ENABLE_WHATSAPP:
         return
-    url = os.getenv("WHATSAPP_WEBHOOK_URL")
-    if not url:
+
+    phone = os.getenv("WHATSAPP_PHONE")
+    apikey = os.getenv("WHATSAPP_API_KEY")
+
+    if not phone or not apikey:
         log.info("WhatsApp nicht konfiguriert – übersprungen.")
         return
+
     try:
-        res = requests.post(url, json={"message": truncate_msg(text)}, timeout=15)
-        if res.status_code >= 300:
-            log.warning(f"WhatsApp Fehler: {res.status_code} {res.text}")
+        res = requests.get(
+            "https://api.callmebot.com/whatsapp.php",
+            params={
+                "phone": phone,
+                "text": truncate_msg(text),
+                "apikey": apikey
+            },
+            timeout=15
+        )
+
+        if res.status_code != 200:
+            log.warning(
+                f"WhatsApp Fehler: {res.status_code} {res.text}"
+            )
+        else:
+            log.info("WhatsApp Nachricht gesendet.")
+
     except requests.RequestException as exc:
         log.warning(f"WhatsApp Request fehlgeschlagen: {exc}")
 

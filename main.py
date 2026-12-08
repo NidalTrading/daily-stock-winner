@@ -88,7 +88,7 @@ SOFT_BALANCE_FILTER = True
 FAIR_VALUE_HORIZON_YEARS = 5
 DISCOUNT_RATE = 0.10
 GROWTH_CAP = 0.15
-MARGIN_OF_SAFETY = 0.25         # 25 % Sicherheitsmarge (Rabatt auf Fair Value)
+MARGIN_OF_SAFETY = 0.25
 MAX_PEG_FILTER = 2.5
 
 SECTOR_TARGET_PE = {
@@ -1050,29 +1050,59 @@ def send_whatsapp(text):
     apikey = os.getenv("WHATSAPP_API_KEY")
 
     if not phone or not apikey:
-        log.info("WhatsApp nicht konfiguriert – übersprungen.")
+        log.warning(
+            "WhatsApp nicht konfiguriert: WHATSAPP_PHONE oder "
+            "WHATSAPP_API_KEY fehlt."
+        )
         return
 
-    try:
-        res = requests.get(
-            "https://api.callmebot.com/whatsapp.php",
-            params={
-                "phone": phone,
-                "text": truncate_msg(text),
-                "apikey": apikey
-            },
-            timeout=15
-        )
+    phone = phone.strip()
+    if not phone.startswith("+"):
+        phone = "+" + phone.lstrip("+")
 
-        if res.status_code != 200:
-            log.warning(
-                f"WhatsApp Fehler: {res.status_code} {res.text}"
+    message = truncate_msg(text)
+    url = "https://api.callmebot.com/whatsapp.php"
+
+    for attempt in range(1, 4):
+        try:
+            res = requests.get(
+                url,
+                params={
+                    "phone": phone,
+                    "text": message,
+                    "apikey": apikey
+                },
+                timeout=20
             )
-        else:
-            log.info("WhatsApp Nachricht gesendet.")
 
-    except requests.RequestException as exc:
-        log.warning(f"WhatsApp Request fehlgeschlagen: {exc}")
+            body = res.text.strip()
+
+            if res.status_code == 200 and "Message queued" in body:
+                log.info("WhatsApp Nachricht erfolgreich an CallMeBot übergeben.")
+                return
+
+            log.warning(
+                "WhatsApp Versuch %d/3 fehlgeschlagen: "
+                "HTTP %s | Antwort: %s",
+                attempt,
+                res.status_code,
+                body[:500]
+            )
+
+        except requests.RequestException as exc:
+            log.warning(
+                "WhatsApp Versuch %d/3 fehlgeschlagen: %s",
+                attempt,
+                exc
+            )
+
+        time.sleep(3)
+
+    log.error(
+        "WhatsApp konnte nach 3 Versuchen nicht gesendet werden. "
+        "Prüfe WHATSAPP_PHONE, WHATSAPP_API_KEY und ob du CallMeBot "
+        "zuvor per WhatsApp aktiviert hast."
+    )
 
 
 def main():

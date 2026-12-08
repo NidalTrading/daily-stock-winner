@@ -27,6 +27,7 @@ Keine Anlageberatung.
 """
 
 import os
+import sys
 import time
 import logging
 import threading
@@ -46,6 +47,11 @@ import yfinance as yf
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 RESULTS_DIR = os.path.join(SCRIPT_DIR, "results")
 REPORTS_DIR = os.path.join(SCRIPT_DIR, "reports", datetime.now().strftime("%Y-%m-%d"))
+
+if os.path.isfile(RESULTS_DIR) or os.path.islink(RESULTS_DIR):
+    os.remove(RESULTS_DIR)
+if os.path.isfile(REPORTS_DIR) or os.path.islink(REPORTS_DIR):
+    os.remove(REPORTS_DIR)
 
 os.makedirs(RESULTS_DIR, exist_ok=True)
 os.makedirs(REPORTS_DIR, exist_ok=True)
@@ -69,7 +75,7 @@ REQUIRED_PROFIT_YEARS = 5
 MIN_AVAILABLE_YEARS = 4
 MIN_POSITIVE_PROFIT_YEARS = 4
 MIN_REVENUE_GROWTH_PCT = 5.0
-MIN_FORWARD_EPS_GROWTH_PCT = 3.0   # gelockert (v3.3)
+MIN_FORWARD_EPS_GROWTH_PCT = 3.0
 MIN_PROFIT_TREND_RATIO = 0.6
 
 # --- FCF ---
@@ -77,25 +83,25 @@ USE_FCF_FILTER = True
 FCF_MIN_YEARS = 3
 FCF_REQUIRE_POSITIVE_LATEST = True
 
-# --- Bilanz: jetzt SOFT-Filter (fließen ins Scoring ein) ---
-USE_EQUITY_TREND_FILTER = False   # SOFT – nur Score, kein Hard-Fail
+# --- Bilanz: SOFT-Filter (fließen ins Scoring ein) ---
+USE_EQUITY_TREND_FILTER = False
 EQUITY_MIN_YEARS = 3
-MAX_DEBT_TO_EQUITY = 150.0        # gelockert
-MIN_CURRENT_RATIO = 1.0           # gelockert (Soft)
-SOFT_BALANCE_FILTER = True        # NEU: nur extreme Verstöße ausschließen
+MAX_DEBT_TO_EQUITY = 150.0
+MIN_CURRENT_RATIO = 1.0
+SOFT_BALANCE_FILTER = True
 
 # --- Earnings Quality (OCF / NI) ---
 USE_EARNINGS_QUALITY_FILTER = True
 MIN_OCF_TO_NI = 0.8
 EARNINGS_QUALITY_YEARS = 3
-EXCLUDE_OCF_FOR_SECTORS = {"Financial Services", "Real Estate"}  # NEU
+EXCLUDE_OCF_FOR_SECTORS = {"Financial Services", "Real Estate"}
 
 # --- Bewertung: 5-Jahres-Horizont ---
 SCENARIO_HORIZON_YEARS = 5
-DISCOUNT_RATE = 0.10              # v3.3: 8% → 10%
-EPS_GROWTH_CAP = 0.15             # v3.3: 25% → 15%
+DISCOUNT_RATE = 0.10
+EPS_GROWTH_CAP = 0.15
 MAX_PEG_FILTER = 3.0
-UPSIDE_CAP_PCT = None             # v3.3: Cap entfernt
+UPSIDE_CAP_PCT = None
 
 # --- Fadi_Score-Split ---
 QUALITY_WEIGHT = 0.70
@@ -120,7 +126,7 @@ EXCLUDE_TICKERS = {"GOOG"}
 
 # --- Top-10-Ausgabe ---
 TOP10_SIZE = 10
-MAX_PER_SECTOR_TOP10 = 2          # v3.3: 4 → 2 (Diversifikation)
+MAX_PER_SECTOR_TOP10 = 2
 MIN_UPSIDE_FOR_TOP10 = 0.0
 
 # --- Benachrichtigungen ---
@@ -151,7 +157,7 @@ logging.basicConfig(
     format="%(asctime)s | %(levelname)s | %(message)s",
     handlers=[
         logging.FileHandler(LOG_PATH, encoding="utf-8"),
-        logging.StreamHandler()
+        logging.StreamHandler(sys.stdout)
     ]
 )
 log = logging.getLogger("deepseek_fadi_screener")
@@ -233,19 +239,6 @@ def growth_trend_ok(values, min_positive_ratio=MIN_PROFIT_TREND_RATIO):
     return positive >= len(diffs) * min_positive_ratio
 
 
-def format_revenue_full(row):
-    rev_cols = [c for c in row.index if str(c).startswith("Rev_")]
-    if not rev_cols:
-        return "N/A"
-    parts = []
-    for c in sorted(rev_cols):
-        v = row.get(c)
-        if pd.notna(v) and str(v).strip().lower() not in ("", "nan", "n/a"):
-            year = c.replace("Rev_", "")
-            parts.append(f"{year}: {v}")
-    return " -> ".join(parts) if parts else "N/A"
-
-
 def format_revenue_short(row, max_years=4):
     rev_cols = sorted([c for c in row.index if str(c).startswith("Rev_")])
     parts = []
@@ -256,11 +249,7 @@ def format_revenue_short(row, max_years=4):
             parts.append(f"{year}: {v}")
     if not parts:
         return "N/A"
-    return " ➔ ".join(parts[-max_years:])
-
-
-def format_rev_string(row):
-    return format_revenue_short(row, max_years=4)
+    return " -> ".join(parts[-max_years:])
 
 
 def get_fadi_rating(fadi_score, upside, peg):
@@ -326,7 +315,7 @@ def yf_get_info(ticker_obj):
 
 
 # ==========================================
-# TICKER-LISTE
+# TICKER-LISTE & MARKTDATEN
 # ==========================================
 
 @lru_cache(maxsize=1)
@@ -386,7 +375,7 @@ def get_fear_and_greed_index():
                 timeout=10
             )
             if res.status_code == 200:
-                data = res.json().get("fear_and_greed", {})
+                data = res.json().get("fearandgreed", {})
                 return round(float(data.get("score", 0)), 1), str(data.get("rating", "N/A")).replace("_", " ").title()
         except (requests.RequestException, ValueError, KeyError) as error:
             log.warning(f"Fear & Greed Index fehlgeschlagen (Versuch {attempt+1}): {error}")
@@ -394,19 +383,14 @@ def get_fear_and_greed_index():
 
 
 # ==========================================
-# EPS-CAGR (v3.3: zentrale, konsistente Berechnung)
+# EPS-CAGR & FADI-PRÜFUNGEN
 # ==========================================
 
 def historical_eps_cagr(ticker_obj, info, years=4):
-    """
-    v3.3: Primär aus income_stmt (4+ Jahre), Fallback Forward/Trailing EPS.
-    Vermeidet Quartals-YoY-Artefakte aus info["earningsGrowth"].
-    """
-    # 1) Aus income_stmt
     try:
         income = yf_get(ticker_obj, "income_stmt")
         eps = row_value(income, ["Basic EPS", "Diluted EPS", "EPS"])
-        if len(eps) >= 3:  # mind. 3 Datenpunkte = 2 Jahre
+        if len(eps) >= 3:
             vals = eps.tail(years + 1).values
             if vals[0] > 0 and vals[-1] > 0:
                 n = len(vals) - 1
@@ -415,22 +399,17 @@ def historical_eps_cagr(ticker_obj, info, years=4):
     except (KeyError, ValueError, TypeError, ZeroDivisionError):
         pass
 
-    # 2) Fallback: Forward-EPS / Trailing-EPS
     try:
         forward_eps = safe_float(info.get("forwardEps"))
         trailing_eps = safe_float(info.get("trailingEps"))
         if forward_eps and trailing_eps and trailing_eps > 0 and forward_eps > 0:
-            cagr = (forward_eps / trailing_eps) ** (1 / 1.0) - 1  # 1-Jahres-Proxy
+            cagr = (forward_eps / trailing_eps) - 1
             return min(max(cagr, -0.20), EPS_GROWTH_CAP)
     except (ValueError, TypeError, ZeroDivisionError):
         pass
 
     return None
 
-
-# ==========================================
-# FADI-PRÜFUNGEN
-# ==========================================
 
 def check_profitability(ticker_obj, info, eps_cagr):
     try:
@@ -470,7 +449,7 @@ def check_profitability(ticker_obj, info, eps_cagr):
         revenue_history = {}
         for idx, val in rev_tail.items():
             year = str(idx.year) if hasattr(idx, "year") else str(idx)[:4]
-            revenue_history[f"Rev_{year}"] = val
+            revenue_history[f"Rev_{year}"] = round(float(val) / 1e9, 2)
 
         return True, positive_profit_years, revenue_history, eps_growth_pct
     except (KeyError, ValueError, TypeError, IndexError) as error:
@@ -489,7 +468,6 @@ def check_fcf(ticker_obj, info, sector):
             capex = row_value(cashflow, ["Capital Expenditure"])
             if not ocf.empty and not capex.empty:
                 common = ocf.index.intersection(capex.index)
-                # v3.3-Fix: OCF - abs(Capex) statt OCF + Capex
                 fcf = ocf.loc[common] - capex.loc[common].abs()
         if fcf.empty or len(fcf) < FCF_MIN_YEARS:
             fcf_info = safe_float(info.get("freeCashflow"))
@@ -509,10 +487,6 @@ def check_fcf(ticker_obj, info, sector):
 
 
 def check_balance_sheet(ticker_obj, info, sector):
-    """
-    v3.3: SOFT-Filter. Nur extreme Verstöße (negatives EK, D/E > 300, CR < 0.5)
-    führen zum Hard-Fail. Sonst fließen die Werte ins Scoring ein.
-    """
     try:
         balance = yf_get(ticker_obj, "balance_sheet")
         equity = row_value(balance, [
@@ -538,13 +512,12 @@ def check_balance_sheet(ticker_obj, info, sector):
             if cr_val and cl_val and cl_val > 0:
                 current_ratio = round(cr_val / cl_val, 2)
 
-        # Harte Verstöße nur bei extremen Werten
         if SOFT_BALANCE_FILTER:
             if sector != "Financial Services" and dte > 300:
                 return False, float(vals[-1]), dte, current_ratio
             if sector != "Financial Services" and current_ratio is not None and current_ratio < 0.5:
                 return False, float(vals[-1]), dte, current_ratio
-            if not growth_trend_ok(vals, 0.3):  # nur extreme Trendbrüche
+            if not growth_trend_ok(vals, 0.3):
                 return False, float(vals[-1]), dte, current_ratio
         else:
             if sector != "Financial Services" and dte > MAX_DEBT_TO_EQUITY:
@@ -561,7 +534,6 @@ def check_balance_sheet(ticker_obj, info, sector):
 
 
 def check_earnings_quality(ticker_obj, sector):
-    """v3.3: Für Financials/REITs ausgesetzt."""
     if sector in EXCLUDE_OCF_FOR_SECTORS:
         return None
     try:
@@ -584,7 +556,6 @@ def check_earnings_quality(ticker_obj, sector):
 
 
 def calculate_roic(ticker_obj, sector):
-    """v3.3: Für Financials ausgesetzt."""
     if sector == "Financial Services":
         return None
     try:
@@ -654,30 +625,44 @@ def calculate_fcf_margin(ticker_obj, info):
 def calculate_moat_score(info, revenue_growth, net_margin, roe, roic, fcf_margin, current_ratio):
     score = 0
 
-    if net_margin >= 0.20: score += 20
-    elif net_margin >= 0.12: score += 12
+    if net_margin >= 0.20:
+        score += 20
+    elif net_margin >= 0.12:
+        score += 12
 
-    if roe >= 0.20: score += 15
-    elif roe >= 0.12: score += 8
+    if roe >= 0.20:
+        score += 15
+    elif roe >= 0.12:
+        score += 8
 
     if roic is not None:
-        if roic >= 20: score += 15
-        elif roic >= 12: score += 8
+        if roic >= 20:
+            score += 15
+        elif roic >= 12:
+            score += 8
 
-    if revenue_growth >= 0.15: score += 15
-    elif revenue_growth >= 0.08: score += 8
+    if revenue_growth >= 0.15:
+        score += 15
+    elif revenue_growth >= 0.08:
+        score += 8
 
     gross = safe_float(info.get("grossMargins"), 0)
-    if gross >= 0.45: score += 12
-    elif gross >= 0.30: score += 6
+    if gross >= 0.45:
+        score += 12
+    elif gross >= 0.30:
+        score += 6
 
     op = safe_float(info.get("operatingMargins"), 0)
-    if op >= 0.20: score += 10
-    elif op >= 0.10: score += 5
+    if op >= 0.20:
+        score += 10
+    elif op >= 0.10:
+        score += 5
 
     if fcf_margin is not None:
-        if fcf_margin >= 0.15: score += 8
-        elif fcf_margin >= 0.08: score += 4
+        if fcf_margin >= 0.15:
+            score += 8
+        elif fcf_margin >= 0.08:
+            score += 4
 
     if current_ratio is not None and current_ratio >= 1.5:
         score += 5
@@ -686,10 +671,6 @@ def calculate_moat_score(info, revenue_growth, net_margin, roe, roic, fcf_margin
 
 
 def calculate_fair_value(info, current_price, forward_eps, eps_cagr, sector):
-    """
-    v3.3: Nutzt historische EPS-CAGR statt Quartals-YoY.
-    Growth-Cap 15%, Diskont 10%, kein Upside-Cap.
-    """
     growth = eps_cagr if eps_cagr is not None else 0.08
     growth = min(max(growth, -0.20), EPS_GROWTH_CAP)
 
@@ -727,9 +708,8 @@ def calculate_fair_value(info, current_price, forward_eps, eps_cagr, sector):
 
 
 def calculate_quality_score(profit_years, fcf_years, moat_score,
-                             equity_ok, roic, earnings_quality,
-                             current_ratio, roe_pct, margin_pct):
-    """v3.3: Quality-Score (0-100) – reine Qualität, keine Bewertung."""
+                            equity_ok, roic, earnings_quality,
+                            current_ratio, roe_pct, margin_pct):
     profit_component = (min(profit_years, REQUIRED_PROFIT_YEARS) / REQUIRED_PROFIT_YEARS) * 20
     fcf_component = (min(fcf_years, FCF_MIN_YEARS) / FCF_MIN_YEARS) * 15
     equity_component = 10 if equity_ok else 0
@@ -737,25 +717,36 @@ def calculate_quality_score(profit_years, fcf_years, moat_score,
 
     roic_component = 0
     if roic is not None:
-        if roic >= 20: roic_component = 12
-        elif roic >= 12: roic_component = 8
-        elif roic >= 8: roic_component = 4
+        if roic >= 20:
+            roic_component = 12
+        elif roic >= 12:
+            roic_component = 8
+        elif roic >= 8:
+            roic_component = 4
 
     eq_component = 0
     if earnings_quality is not None:
-        if earnings_quality >= 1.0: eq_component = 10
-        elif earnings_quality >= 0.8: eq_component = 7
-        elif earnings_quality >= 0.6: eq_component = 3
+        if earnings_quality >= 1.0:
+            eq_component = 10
+        elif earnings_quality >= 0.8:
+            eq_component = 7
+        elif earnings_quality >= 0.6:
+            eq_component = 3
 
     cr_component = 0
     if current_ratio is not None:
-        if current_ratio >= 2.0: cr_component = 4
-        elif current_ratio >= 1.5: cr_component = 3
-        elif current_ratio >= 1.0: cr_component = 1
+        if current_ratio >= 2.0:
+            cr_component = 4
+        elif current_ratio >= 1.5:
+            cr_component = 3
+        elif current_ratio >= 1.0:
+            cr_component = 1
 
     roe_component = 0
-    if roe_pct >= 25: roe_component = 2
-    elif roe_pct >= 15: roe_component = 1
+    if roe_pct >= 25:
+        roe_component = 2
+    elif roe_pct >= 15:
+        roe_component = 1
 
     score = (
         profit_component + fcf_component + equity_component + moat_component
@@ -765,42 +756,52 @@ def calculate_quality_score(profit_years, fcf_years, moat_score,
 
 
 def calculate_valuation_score(upside, peg, forward_pe):
-    """v3.3: Valuation-Score (0-100) – reine Bewertung."""
     score = 0
 
-    # Upside (0-50 Punkte)
-    if upside >= 100: score += 50
-    elif upside >= 50: score += 40
-    elif upside >= 25: score += 30
-    elif upside >= 10: score += 20
-    elif upside >= 0: score += 10
-    elif upside >= -10: score += 5
+    if upside >= 100:
+        score += 50
+    elif upside >= 50:
+        score += 40
+    elif upside >= 25:
+        score += 30
+    elif upside >= 10:
+        score += 20
+    elif upside >= 0:
+        score += 10
+    elif upside >= -10:
+        score += 5
 
-    # PEG (0-30 Punkte)
     if peg is not None:
-        if 0 < peg <= 0.75: score += 30
-        elif peg <= 1.0: score += 24
-        elif peg <= 1.5: score += 18
-        elif peg <= 2.0: score += 12
-        elif peg <= 3.0: score += 6
+        if 0 < peg <= 0.75:
+            score += 30
+        elif peg <= 1.0:
+            score += 24
+        elif peg <= 1.5:
+            score += 18
+        elif peg <= 2.0:
+            score += 12
+        elif peg <= 3.0:
+            score += 6
 
-    # Forward P/E (0-20 Punkte)
-    if 0 < forward_pe < 15: score += 20
-    elif forward_pe < 20: score += 15
-    elif forward_pe < 25: score += 10
-    elif forward_pe < 30: score += 5
+    if 0 < forward_pe < 15:
+        score += 20
+    elif forward_pe < 20:
+        score += 15
+    elif forward_pe < 25:
+        score += 10
+    elif forward_pe < 30:
+        score += 5
 
     return round(min(score, 100), 1)
 
 
 def calculate_fadi_score(quality_score, valuation_score):
-    """v3.3: 70% Quality + 30% Valuation."""
     score = quality_score * QUALITY_WEIGHT + valuation_score * VALUATION_WEIGHT
     return round(min(score, 100), 1)
 
 
 # ==========================================
-# AKTIE ANALYSIEREN
+# AKTIE ANALYSIEREN & AUSGABE
 # ==========================================
 
 def analyze_ticker(ticker):
@@ -818,39 +819,32 @@ def analyze_ticker(ticker):
             return None, "Marktkapitalisierung zu klein"
 
         sector = normalize_sector(info.get("sector", ""))
-
-        # 1) EPS-CAGR früh berechnen (wird in Profitability + Fair Value genutzt)
         eps_cagr = historical_eps_cagr(ticker_obj, info, years=4)
 
-        # 2) Bilanz (Soft-Filter)
         balance_ok, equity_value, dte_pct, current_ratio = check_balance_sheet(ticker_obj, info, sector)
         if not balance_ok:
             return None, "Bilanz hard-fail (extrem)"
 
-        # 3) Profitabilität
         profit_ok, profit_years, revenue_history, eps_growth_pct = check_profitability(ticker_obj, info, eps_cagr)
         if USE_PROFIT_FILTER and not profit_ok:
             return None, "Profitabilität fail"
 
-        # 4) FCF
         fcf_ok, fcf_years = check_fcf(ticker_obj, info, sector)
         if USE_FCF_FILTER and not fcf_ok:
             return None, "FCF fail"
 
-        # 5) Earnings Quality (nicht für Financials/REITs)
         earnings_quality = check_earnings_quality(ticker_obj, sector)
         if USE_EARNINGS_QUALITY_FILTER and earnings_quality is not None:
             if earnings_quality < MIN_OCF_TO_NI:
                 return None, f"Earnings Quality fail ({earnings_quality})"
 
-        # 6) ROIC (nicht für Financials)
         roic = calculate_roic(ticker_obj, sector)
         fcf_margin = calculate_fcf_margin(ticker_obj, info)
 
-        revenue_growth = safe_float(info.get("revenueGrowth"), 0)
-        net_margin = safe_float(info.get("profitMargins"), 0)
-        roe = safe_float(info.get("returnOnEquity"), 0)
-        forward_pe = safe_float(info.get("forwardPE"), 0)
+        revenue_growth = safe_float(info.get("revenueGrowth"), 0.0)
+        net_margin = safe_float(info.get("profitMargins"), 0.0)
+        roe = safe_float(info.get("returnOnEquity"), 0.0)
+        forward_pe = safe_float(info.get("forwardPE"), 0.0)
         forward_eps = safe_float(info.get("forwardEps"))
 
         moat_score = calculate_moat_score(
@@ -858,38 +852,36 @@ def analyze_ticker(ticker):
         )
         moat_cat = moat_category(moat_score)
 
-        # 7) Fair Value mit EPS-CAGR
         valuation = calculate_fair_value(
             info, current_price, forward_eps, eps_cagr, sector
         )
 
         if MAX_PEG_FILTER is not None and valuation["PEG"] is not None:
             if valuation["PEG"] > MAX_PEG_FILTER:
-                return None, f"PEG>{MAX_PEG_FILTER}"
+                return None, f"PEG zu hoch ({valuation['PEG']})"
 
-        # 8) Quality- und Valuation-Score getrennt
+        equity_trend_ok = growth_trend_ok(
+            row_value(yf_get(ticker_obj, "balance_sheet"), ["Stockholders Equity", "Total Stockholder Equity", "Total Equity"]).tail(EQUITY_MIN_YEARS).values,
+            MIN_PROFIT_TREND_RATIO
+        ) if not USE_EQUITY_TREND_FILTER else True
+
+        margin_pct = round(net_margin * 100.0, 1)
+        roe_pct = round(roe * 100.0, 1)
+
         quality_score = calculate_quality_score(
-            profit_years=profit_years,
-            fcf_years=fcf_years,
-            moat_score=moat_score,
-            equity_ok=balance_ok,
-            roic=roic,
-            earnings_quality=earnings_quality,
-            current_ratio=current_ratio,
-            roe_pct=roe * 100,
-            margin_pct=net_margin * 100,
+            profit_years, fcf_years, moat_score,
+            equity_trend_ok, roic, earnings_quality,
+            current_ratio, roe_pct, margin_pct
         )
         valuation_score = calculate_valuation_score(
-            upside=valuation["Upside_Base_%"],
-            peg=valuation["PEG"],
-            forward_pe=forward_pe,
+            valuation["Upside_Base_%"], valuation["PEG"], forward_pe
         )
         fadi_score = calculate_fadi_score(quality_score, valuation_score)
         rating = get_fadi_rating(fadi_score, valuation["Upside_Base_%"], valuation["PEG"])
 
-        result = {
+        row = {
             "Ticker": ticker,
-            "Name": info.get("shortName", ticker),
+            "Name": info.get("shortName") or info.get("longName") or ticker,
             "Sector": sector,
             "Price": round(current_price, 2),
             "MarketCap_B": round(market_cap / 1e9, 2),
@@ -897,16 +889,16 @@ def analyze_ticker(ticker):
             "Fadi_Score": fadi_score,
             "Quality_Score": quality_score,
             "Valuation_Score": valuation_score,
-            "RevenueGrowth_%": round(revenue_growth * 100, 2),
-            "EPS_CAGR_%": round((eps_cagr or 0) * 100, 2),
-            "NetMargin_%": round(net_margin * 100, 2),
-            "ROE_%": round(roe * 100, 1),
-            "ROIC_%": roic if roic is not None else None,
+            "RevenueGrowth_%": round(revenue_growth * 100.0, 1),
+            "EPS_CAGR_%": round(eps_growth_pct, 1),
+            "NetMargin_%": margin_pct,
+            "ROE_%": roe_pct,
+            "ROIC_%": roic,
             "CurrentRatio": current_ratio,
             "OCF_to_NI": earnings_quality,
-            "Forward_PE": round(forward_pe, 1),
+            "Forward_PE": round(forward_pe, 1) if forward_pe else None,
             "PEG": valuation["PEG"],
-            "Equity_B": round(equity_value / 1e9, 2) if equity_value else None,
+            "Equity_B": round(equity_value / 1e9, 2),
             "Fair_Value_Base": valuation["Fair_Value_Base"],
             "Target_PE": valuation["Target_PE"],
             "Upside_Base_%": valuation["Upside_Base_%"],
@@ -914,342 +906,140 @@ def analyze_ticker(ticker):
             "Profit_Positive_Years": profit_years,
             "FCF_Positive_Years": fcf_years,
             "Moat_Score": moat_score,
-            "Moat_Category": moat_cat
+            "Moat_Category": moat_cat,
         }
-        for key, value in revenue_history.items():
-            result[key] = f"${value / 1e9:.2f}B" if value else "N/A"
-        return result, "OK"
-    except (KeyError, ValueError, TypeError, IndexError, ZeroDivisionError) as error:
-        return None, f"Fehler: {error}"
+        for col in REV_COLUMNS:
+            row[col] = revenue_history.get(col)
 
+        return row, None
+    except Exception as exc:
+        log.debug(f"{ticker} unerwarteter Fehler: {exc}")
+        return None, f"Fehler: {type(exc).__name__}"
 
-def process_batch(batch):
-    results = []
-    for ticker in batch:
-        time.sleep(REQUEST_DELAY)
-        result, status = analyze_ticker(ticker)
-        if result:
-            for column in ALL_COLUMNS:
-                result.setdefault(column, None)
-            results.append({column: result.get(column) for column in ALL_COLUMNS})
-        else:
-            reject(ticker, status)
-
-    if results:
-        df = pd.DataFrame(results, columns=ALL_COLUMNS)
-        with csv_lock:
-            header_needed = not os.path.exists(CSV_PATH) or os.path.getsize(CSV_PATH) == 0
-            df.to_csv(CSV_PATH, mode="a", header=header_needed, index=False, encoding="utf-8-sig")
-    return len(results)
-
-
-# ==========================================
-# TOP 10 & AUSGABE
-# ==========================================
 
 def select_top10(df):
+    if df.empty:
+        return df
+    filtered = df[df["Upside_Base_%"] >= MIN_UPSIDE_FOR_TOP10].sort_values(
+        by=["Fadi_Score", "Quality_Score", "Upside_Base_%"],
+        ascending=[False, False, False]
+    )
+    sector_counts = Counter()
     selected = []
-    sector_count = {}
-    df = df.sort_values(by="Fadi_Score", ascending=False)
-    for _, row in df.iterrows():
-        upside = safe_float(row.get("Upside_Base_%"), -999)
-        if upside < MIN_UPSIDE_FOR_TOP10:
+    for _, r in filtered.iterrows():
+        sec = r.get("Sector", "Unknown")
+        if sector_counts[sec] >= MAX_PER_SECTOR_TOP10:
             continue
-        sector = row.get("Sector", "Unknown")
-        if sector_count.get(sector, 0) >= MAX_PER_SECTOR_TOP10:
-            continue
-        selected.append(row)
-        sector_count[sector] = sector_count.get(sector, 0) + 1
+        sector_counts[sec] += 1
+        selected.append(r)
         if len(selected) >= TOP10_SIZE:
             break
     return pd.DataFrame(selected)
 
 
-def print_top10(top10, fg_score=None, fg_rating="N/A"):
-    print("\n" + "=" * 70)
-    print(f"🏆 TOP {len(top10)} AKTIEN (Fadi v3.3 – Quality 70% / Valuation 30%) 🏆")
-    if fg_score is not None:
-        print(f"🌐 F&G: {fg_score} ({fg_rating})")
-    print("=" * 70 + "\n")
-
-    for i, (_, row) in enumerate(top10.iterrows(), start=1):
-        ticker = row["Ticker"]
-        rating = row["Fadi_Rating"]
-        score = safe_float(row["Fadi_Score"], 0)
-        q_score = safe_float(row.get("Quality_Score"), 0)
-        v_score = safe_float(row.get("Valuation_Score"), 0)
-        sector = row["Sector"]
-        upside = safe_float(row["Upside_Base_%"], 0)
-        upside_raw = safe_float(row.get("Upside_Raw_%"), upside)
-        peg = safe_float(row["PEG"])
-        moat = row.get("Moat_Category", "N/A")
-        moat_score = safe_float(row.get("Moat_Score"), 0)
-        revenue = format_revenue_short(row, max_years=4)
-
-        peg_display = f"{peg:.2f}" if peg is not None else "N/A"
-        upside_display = f"{upside:.0f}% (roh {upside_raw:.0f}%)" if upside_raw != upside else f"{upside:.0f}%"
-
-        print(f"{i}. {ticker} ({rating}) | Score {score:.0f} = Q {q_score:.0f}×0.7 + V {v_score:.0f}×0.3")
-        print(f"• {sector} | Upside: {upside_display} | Moat: {moat} ({int(moat_score)})")
-        print(f"• PEG: {peg_display} | Umsätze: {revenue}...")
-        print()
-
-    print("=" * 70)
-
-
-def create_fadi_report(row):
-    ticker = row["Ticker"]
-
-    def fmt(val, suffix=""):
-        if val is None or pd.isna(val):
-            return "N/A"
-        return f"{val}{suffix}"
-
-    report = f"""# {ticker} – Fadi-Analyse ({TODAY}) [DeepSeek v3.3]
-
-**Fadi Rating:** {row['Fadi_Rating']}  
-**Fadi Score:** {row['Fadi_Score']} / 100  
-**Quality Score:** {row['Quality_Score']} / 100 (70 %)  
-**Valuation Score:** {row['Valuation_Score']} / 100 (30 %)  
-**Sektor:** {row['Sector']}  
-**Moat:** {row['Moat_Category']} ({int(row['Moat_Score'])}/100)
-
-> ⚠️ **Fadi-Prinzip:** Teste diese Strategie zuerst 3–6 Monate im Paper-Trading-Account. Empfohlene Haltedauer: **5+ Jahre**.
-
-## Profitabilität (5 Jahre)
-
-- **Positive Gewinnjahre:** {int(row['Profit_Positive_Years'])} von 5 (Fadi: ≥4)
-- **Umsatzwachstum TTM:** {row['RevenueGrowth_%']:.1f}%
-- **EPS-CAGR (hist.):** {fmt(row.get('EPS_CAGR_%'), '%')} (v3.3: 4-Jahres-CAGR)
-- **Nettomarge:** {row['NetMargin_%']:.1f}%
-- **ROE:** {row['ROE_%']:.1f}%
-- **ROIC:** {fmt(row.get('ROIC_%'), '%')} (nicht für Financials)
-- **Earnings Quality (OCF/NI):** {fmt(row.get('OCF_to_NI'))} (nicht für Financials/REITs)
-
-## Bilanz und Cashflow
-
-- **Eigenkapital:** ${row['Equity_B']} Mrd.
-- **Current Ratio:** {fmt(row.get('CurrentRatio'))}
-- **Positive FCF-Jahre:** {int(row['FCF_Positive_Years'])} (Fadi: ≥3)
-
-## Moat
-
-- **Kategorie:** {row['Moat_Category']}
-- **Score:** {int(row['Moat_Score'])}/100
-
-## Bewertung (5-Jahres-Horizont, Diskont 10 %)
-
-- **Kurs:** ${row['Price']:.2f}
-- **Forward P/E:** {row['Forward_PE']:.1f}
-- **PEG:** {row['PEG'] if pd.notna(row['PEG']) else 'N/A'}
-- **Fair Value:** ${row['Fair_Value_Base']:.2f}
-- **Upside (Basis):** {row['Upside_Base_%']:.1f}%
-- **Upside (roh):** {row.get('Upside_Raw_%', row['Upside_Base_%']):.1f}%
-
-## Umsatzhistorie
-
-- {format_revenue_full(row).replace(' -> ', chr(10) + '- ')}
-
-*Keine Anlageberatung.*
-"""
-    path = os.path.join(REPORTS_DIR, f"{ticker}{REPORT_SUFFIX}")
-    with open(path, "w", encoding="utf-8") as file:
-        file.write(report)
-    return path
-
-
-# ==========================================
-# BENACHRICHTIGUNGEN
-# ==========================================
-
-def build_telegram_message(top10, fg_score, fg_rating):
-    lines = [
-        f"🏆 *DEEPSEEK FADI TOP {len(top10)}* ({TODAY}) [v3.3]",
-        f"🌐 F&G: {fg_score} ({fg_rating})",
-        "",
-    ]
-    for i, (_, row) in enumerate(top10.iterrows(), start=1):
-        ticker = row["Ticker"]
-        rating = row["Fadi_Rating"]
-        score = safe_float(row["Fadi_Score"], 0)
-        q_score = safe_float(row.get("Quality_Score"), 0)
-        v_score = safe_float(row.get("Valuation_Score"), 0)
-        sector = row["Sector"]
-        upside = safe_float(row["Upside_Base_%"], 0)
-        upside_raw = safe_float(row.get("Upside_Raw_%"), upside)
-        peg = safe_float(row["PEG"])
-        moat = row.get("Moat_Category", "N/A")
-        rev = format_rev_string(row)
-        peg_str = f"{peg:.2f}" if peg is not None else "N/A"
-        upside_str = f"{upside:.0f}% (roh {upside_raw:.0f}%)" if upside_raw != upside else f"{upside:.0f}%"
-
-        lines.append(f"{i}. *{ticker}* ({rating}) – Score {score:.0f} [Q{q_score:.0f}/V{v_score:.0f}]")
-        lines.append(f"   • {sector} | Upside {upside_str} | Moat {moat}")
-        lines.append(f"   • PEG: {peg_str}")
-        lines.append(f"   • Umsätze: {rev}")
-        lines.append("")
-    lines.append("_Keine Anlageberatung._")
-    return truncate_msg("\n".join(lines))
-
-
-def build_whatsapp_message(top10, fg_score, fg_rating):
-    lines = [
-        f"🏆 DEEPSEEK FADI TOP {len(top10)} ({TODAY}) [v3.3]",
-        f"🌐 F&G: {fg_score} ({fg_rating})",
-        "",
-    ]
-    for i, (_, row) in enumerate(top10.iterrows(), start=1):
-        ticker = row["Ticker"]
-        rating = row["Fadi_Rating"]
-        score = safe_float(row["Fadi_Score"], 0)
-        q_score = safe_float(row.get("Quality_Score"), 0)
-        v_score = safe_float(row.get("Valuation_Score"), 0)
-        sector = row["Sector"]
-        upside = safe_float(row["Upside_Base_%"], 0)
-        upside_raw = safe_float(row.get("Upside_Raw_%"), upside)
-        peg = safe_float(row["PEG"])
-        moat = row.get("Moat_Category", "N/A")
-        rev = format_rev_string(row)
-        peg_str = f"{peg:.2f}" if peg is not None else "N/A"
-        upside_str = f"{upside:.0f}% (roh {upside_raw:.0f}%)" if upside_raw != upside else f"{upside:.0f}%"
-
-        lines.append(f"{i}. {ticker} ({rating}) – Score {score:.0f} [Q{q_score:.0f}/V{v_score:.0f}]")
-        lines.append(f"   • {sector} | Upside {upside_str} | Moat {moat}")
-        lines.append(f"   • PEG: {peg_str}")
-        lines.append(f"   • Umsätze: {rev}")
-        lines.append("")
-    lines.append("Keine Anlageberatung.")
-    return truncate_msg("\n".join(lines))
-
-
-def send_telegram(msg, retries=2):
+def send_telegram(text):
     if not ENABLE_TELEGRAM:
-        return False
+        return
     token = os.getenv("TELEGRAM_BOT_TOKEN")
     chat_id = os.getenv("TELEGRAM_CHAT_ID")
     if not token or not chat_id:
-        log.info("Telegram: TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID nicht gesetzt – übersprungen.")
-        return False
-
-    url = f"https://api.telegram.org/bot{token}/sendMessage"
-    payload = {"chat_id": chat_id, "text": msg, "parse_mode": "Markdown", "disable_web_page_preview": True}
-    for attempt in range(retries + 1):
-        try:
-            res = requests.post(url, json=payload, timeout=15)
-            if res.status_code == 200:
-                log.info("Telegram: Nachricht gesendet.")
-                return True
-            log.warning(f"Telegram Fehler {res.status_code}: {res.text[:200]} (Versuch {attempt+1}/{retries+1})")
-        except requests.RequestException as error:
-            log.warning(f"Telegram Exception (Versuch {attempt+1}/{retries+1}): {error}")
-        time.sleep(1.5 ** attempt)
-    return False
+        log.info("Telegram nicht konfiguriert – übersprungen.")
+        return
+    try:
+        res = requests.post(
+            f"https://api.telegram.org/bot{token}/sendMessage",
+            json={"chat_id": chat_id, "text": truncate_msg(text)},
+            timeout=15
+        )
+        if res.status_code != 200:
+            log.warning(f"Telegram Fehler: {res.status_code} {res.text}")
+    except requests.RequestException as exc:
+        log.warning(f"Telegram Request fehlgeschlagen: {exc}")
 
 
-def send_whatsapp(msg, retries=2):
+def send_whatsapp(text):
     if not ENABLE_WHATSAPP:
-        return False
-    phone = os.getenv("WHATSAPP_PHONE")
-    apikey = os.getenv("WHATSAPP_API_KEY")
-    if not phone or not apikey:
-        log.info("WhatsApp: WHATSAPP_PHONE / WHATSAPP_API_KEY nicht gesetzt – übersprungen.")
-        return False
-
-    url = "https://api.callmebot.com/whatsapp.php"
-    params = {"phone": phone, "text": msg, "apikey": apikey}
-    for attempt in range(retries + 1):
-        try:
-            res = requests.get(url, params=params, timeout=15)
-            if res.status_code == 200:
-                log.info("WhatsApp: Nachricht gesendet.")
-                return True
-            log.warning(f"WhatsApp Fehler {res.status_code}: {res.text[:200]} (Versuch {attempt+1}/{retries+1})")
-        except requests.RequestException as error:
-            log.warning(f"WhatsApp Exception (Versuch {attempt+1}/{retries+1}): {error}")
-        time.sleep(1.5 ** attempt)
-    return False
-
-
-def send_notifications(top10, fg_score, fg_rating):
-    if top10 is None or top10.empty:
         return
-    send_telegram(build_telegram_message(top10, fg_score, fg_rating))
-    send_whatsapp(build_whatsapp_message(top10, fg_score, fg_rating))
-
-
-# ==========================================
-# AUSWERTUNG
-# ==========================================
-
-def evaluate_and_report():
-    if not os.path.exists(CSV_PATH):
-        log.warning("Keine Ergebnis-CSV gefunden.")
+    url = os.getenv("WHATSAPP_WEBHOOK_URL")
+    if not url:
+        log.info("WhatsApp nicht konfiguriert – übersprungen.")
         return
+    try:
+        res = requests.post(url, json={"message": truncate_msg(text)}, timeout=15)
+        if res.status_code >= 300:
+            log.warning(f"WhatsApp Fehler: {res.status_code} {res.text}")
+    except requests.RequestException as exc:
+        log.warning(f"WhatsApp Request fehlgeschlagen: {exc}")
 
-    df = pd.read_csv(CSV_PATH)
-    if df.empty:
-        log.warning("Keine Aktie hat alle Fadi-Filter bestanden.")
-        return
-
-    df = df.sort_values(by="Fadi_Score", ascending=False)
-    log.info(f"{len(df)} Aktien haben alle Fadi-Filter bestanden.")
-
-    if rejection_counter:
-        log.info("Ablehnungsgründe:")
-        for reason, count in rejection_counter.most_common():
-            log.info(f"  - {reason}: {count}")
-
-    top10 = select_top10(df)
-    if top10.empty:
-        log.warning("Keine Aktien erfüllen die Top-10-Kriterien.")
-        return
-
-    report_paths = [create_fadi_report(row) for _, row in top10.iterrows()]
-    fg_score, fg_rating = get_fear_and_greed_index()
-    print_top10(top10, fg_score, fg_rating)
-
-    print(f"CSV: {CSV_PATH}")
-    print(f"Reports: {REPORTS_DIR}")
-    print("=" * 70)
-
-    send_notifications(top10, fg_score, fg_rating)
-    log.info(f"{len(report_paths)} Fadi-Reports erstellt: {REPORTS_DIR}")
-
-
-# ==========================================
-# MAIN (v3.3: vollständig + executor.shutdown)
-# ==========================================
 
 def main():
-    log.info("Lade Ticker...")
-    tickers = fetch_combined_tickers()
+    log.info(f"Starte DeepSeek Fadi Screener v3.3 für {TODAY}")
+    fg_score, fg_rating = get_fear_and_greed_index()
+    log.info(f"CNN Fear & Greed Index: {fg_score} ({fg_rating})")
 
+    tickers = fetch_combined_tickers()
+    log.info(f"Gesamtanzahl Ticker: {len(tickers)}")
     if not tickers:
-        log.error("Keine Ticker geladen. Abbruch.")
+        log.error("Keine Ticker geladen – Abbruch.")
         return
 
-    if os.path.exists(CSV_PATH):
-        os.remove(CSV_PATH)
+    results = []
+    for i in range(0, len(tickers), BATCH_SIZE):
+        batch = tickers[i : i + BATCH_SIZE]
+        log.info(f"Verarbeite Batch {i // BATCH_SIZE + 1} ({len(batch)} Ticker)...")
+        with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
+            futures = {executor.submit(analyze_ticker, t): t for t in batch}
+            for future in as_completed(futures):
+                t = futures[future]
+                row, reason = future.result()
+                if row is not None:
+                    results.append(row)
+                else:
+                    reject(t, reason or "unbekannt")
+                time.sleep(REQUEST_DELAY)
 
-    log.info(f"Analysiere {len(tickers)} Ticker mit Fadi-Filtern v3.3...")
+    df = pd.DataFrame(results, columns=ALL_COLUMNS)
+    if not df.empty:
+        df = df.sort_values(by=["Fadi_Score", "Quality_Score"], ascending=[False, False])
 
-    batches = [tickers[i:i + BATCH_SIZE] for i in range(0, len(tickers), BATCH_SIZE)]
+    with csv_lock:
+        df.to_csv(CSV_PATH, index=False, encoding="utf-8")
 
-    executor = ThreadPoolExecutor(max_workers=MAX_WORKERS)
-    try:
-        futures = [executor.submit(process_batch, b) for b in batches]
-        for index, future in enumerate(as_completed(futures), start=1):
-            try:
-                passed = future.result()
-                log.info(f"Fortschritt: {index}/{len(batches)} | Bestanden im Batch: {passed}")
-            except Exception as error:
-                log.error(f"Batch-Fehler: {error}")
-    finally:
-        executor.shutdown(wait=True)
+    top10 = select_top10(df)
+    report_path = os.path.join(REPORTS_DIR, f"{TODAY}{REPORT_SUFFIX}")
 
-    log.info("Erstelle Fadi-Reports und Top-10-Ausgabe...")
-    evaluate_and_report()
-    log.info("Fertig!")
+    lines = [
+        f"# DeepSeek Fadi Screener v3.3 – {TODAY}",
+        f"- **Fear & Greed Index:** {fg_score} ({fg_rating})",
+        f"- **Treffer gesamt:** {len(df)} / {len(tickers)} Ticker",
+        f"- **CSV:** `{os.path.basename(CSV_PATH)}`",
+        "",
+        "## Top 10",
+    ]
+
+    if top10.empty:
+        lines.append("_Keine Kandidaten für Top 10 gefunden._")
+    else:
+        for idx, (_, r) in enumerate(top10.iterrows(), start=1):
+            lines.append(
+                f"{idx}. **{r['Ticker']}** ({r['Name']}) – {r['Fadi_Rating']} | "
+                f"Fadi: **{r['Fadi_Score']}** (Q: {r['Quality_Score']}, V: {r['Valuation_Score']}) | "
+                f"Kurs: ${r['Price']} | Fair Value: ${r['Fair_Value_Base']} ({r['Upside_Base_%']}%) | "
+                f"Rev: {format_revenue_short(r)}"
+            )
+
+    lines.append("")
+    lines.append("## Ablehnungsgründe")
+    for reason, count in rejection_counter.most_common():
+        lines.append(f"- {reason}: {count}")
+
+    report_text = "\n".join(lines)
+    with open(report_path, "w", encoding="utf-8") as f:
+        f.write(report_text)
+
+    log.info(f"Report gespeichert unter: {report_path}")
+    send_telegram(report_text)
+    send_whatsapp(report_text)
 
 
 if __name__ == "__main__":

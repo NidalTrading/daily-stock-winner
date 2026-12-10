@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
 """
-Fadi Ranking v10.1 – Entscheidungsanalyse nach Fadi-Kriterien
+Fadi Ranking v10.2 – Entscheidungsanalyse nach Fadi-Kriterien
 9 Kriterien (inkl. Qussai-Methode: Sektor-KGV * Forward EPS), gleichgewichtet.
 Bewertet ALLE Ticker (kein Filter) und rankt sie nach gewichtetem Score.
+Inkl. Telegram & WhatsApp Benachrichtigung.
 """
 import os, sys, time, logging, threading
 from collections import Counter
@@ -26,9 +27,14 @@ os.makedirs(REPORTS_BASE_DIR, exist_ok=True)
 os.makedirs(REPORTS_DIR, exist_ok=True)
 
 TODAY = datetime.now().strftime("%Y-%m-%d")
-CSV_PATH = os.path.join(RESULTS_DIR, f"Fadi_Ranking_v101_{TODAY}.csv")
-LOG_PATH = os.path.join(RESULTS_DIR, f"Fadi_Ranking_v101_{TODAY}.log")
-REPORT_SUFFIX = "_fadi_ranking_v101.md"
+CSV_PATH = os.path.join(RESULTS_DIR, f"Fadi_Ranking_v102_{TODAY}.csv")
+LOG_PATH = os.path.join(RESULTS_DIR, f"Fadi_Ranking_v102_{TODAY}.log")
+REPORT_SUFFIX = "_fadi_ranking_v102.md"
+
+# Messenger Konfiguration
+ENABLE_TELEGRAM = True
+ENABLE_WHATSAPP = True
+MAX_MSG_LEN = 3500
 
 MAX_WORKERS = 3
 REQUEST_DELAY = 0.4
@@ -94,11 +100,11 @@ logging.basicConfig(
     handlers=[logging.FileHandler(LOG_PATH, encoding="utf-8"),
               logging.StreamHandler(sys.stdout)]
 )
-log = logging.getLogger("fadi_ranking_v101")
+log = logging.getLogger("fadi_ranking_v102")
 
 USER_AGENT = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
               "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
-WIKI_HEADERS = {"User-Agent": "FadiRanking/10.1 (nidal.ali@gmail.com) Python-requests/2.31"}
+WIKI_HEADERS = {"User-Agent": "FadiRanking/10.2 (nidal.ali@gmail.com) Python-requests/2.31"}
 
 
 def safe_float(value, default=None):
@@ -115,6 +121,10 @@ def safe_float(value, default=None):
 
 def clamp(val, lo=0.0, hi=100.0):
     return max(lo, min(hi, val))
+
+
+def truncate_msg(msg, max_len=MAX_MSG_LEN):
+    return msg if len(msg) <= max_len else msg[: max_len - 25] + "\n\n… (gekürzt)"
 
 
 def normalize_sector(sector):
@@ -355,7 +365,6 @@ def score_qussai_kursziel(current_price, forward_eps, sector, eps_growth_pct):
     # 4. Zukunftsgewinn extrapolieren (2 Jahre)
     if eps_growth_pct is None:
         eps_growth_pct = 10.0
-    # Kappe das Wachstum bei 50% pro Jahr für die Extrapolation, um nicht ins Unendliche zu laufen
     safe_growth = min(eps_growth_pct, 50.0) 
     growth_factor = (1 + (safe_growth / 100.0)) ** 2
     eps_2028_est = forward_eps * growth_factor
@@ -641,8 +650,93 @@ def analyze_ticker(ticker):
         return None
 
 
+# ============================================================
+# MESSENGER (TELEGRAM & WHATSAPP)
+# ============================================================
+
+def send_telegram(text):
+    if not ENABLE_TELEGRAM:
+        return
+    token = os.getenv("TELEGRAM_BOT_TOKEN")
+    chat_id = os.getenv("TELEGRAM_CHAT_ID")
+    if not token or not chat_id:
+        log.info("Telegram nicht konfiguriert – übersprungen.")
+        return
+    try:
+        res = requests.post(f"https://api.telegram.org/bot{token}/sendMessage",
+                            json={"chat_id": chat_id, "text": truncate_msg(text), "parse_mode": "HTML"}, 
+                            timeout=15)
+        if res.status_code != 200:
+            log.warning(f"Telegram Fehler: {res.status_code} {res.text}")
+    except requests.RequestException as exc:
+        log.warning(f"Telegram Request fehlgeschlagen: {exc}")
+
+
+def send_whatsapp(text):
+    if not ENABLE_WHATSAPP:
+        return
+    phone = os.getenv("WHATSAPP_PHONE")
+    apikey = os.getenv("WHATSAPP_API_KEY")
+    if not phone or not apikey:
+        log.warning("WhatsApp nicht konfiguriert: WHATSAPP_PHONE oder WHATSAPP_API_KEY fehlt.")
+        return
+    phone = phone.strip()
+    if not phone.startswith("+"):
+        phone = "+" + phone.lstrip("+")
+    message = truncate_msg(text)
+    for attempt in range(1, 4):
+        try:
+            res = requests.get("https://api.callmebot.com/whatsapp.php",
+                               params={"phone": phone, "text": message, "apikey": apikey},
+                               timeout=20)
+            body = res.text.strip()
+            if res.status_code == 200 and "Message queued" in body:
+                log.info("WhatsApp Nachricht erfolgreich an CallMeBot übergeben.")
+                return
+            log.warning("WhatsApp Versuch %d/3 fehlgeschlagen: HTTP %s | Antwort: %s",
+                        attempt, res.status_code, body[:500])
+        except requests.RequestException as exc:
+            log.warning("WhatsApp Versuch %d/3 fehlgeschlagen: %s", attempt, exc)
+        time.sleep(3)
+    log.error("WhatsApp konnte nach 3 Versuchen nicht gesendet werden.")
+
+
+def format_messenger_summary(df, top_n, total_tickers, fg_score, fg_rating):
+    """Erstellt die formatierte Nachricht für Telegram/WhatsApp."""
+    fg_text = f"{fg_score} ({fg_rating})" if fg_score is not None else "N/A"
+    
+    lines = [
+        f"<b>🏆 Fadi Ranking v10.2 (Qussai) | {TODAY}</b>",
+        f"Treffer: {len(df)}/{total_tickers} | F&G: {fg_text}",
+        "",
+        f"<b>Top {top_n} (nach Fadi-Gesamtscore)</b>",
+    ]
+
+    for idx, (_, r) in enumerate(df.head(top_n).iterrows(), start=1):
+        upside = r['Upside_Qussai_%']
+        sign = "+" if upside and upside > 0 else ""
+        upside_str = f"{sign}{upside}%" if upside is not None else "N/A"
+        ziele = int(r['Ziele_100_Prozent'])
+        
+        lines.append(
+            f"{idx}. <b>{r['Ticker']}</b> ({r['Sector']}) | Score: <b>{r['Fadi_Gesamt_Score']}%</b> | "
+            f"Ziele: {ziele}/9 | Qussai-Upside: <b>{upside_str}</b>"
+        )
+        lines.append(f"   Kurs: ${r['Price']} -> Qussai-Ziel: ${r['Target_Price_Qussai']}")
+
+    lines.append("")
+    lines.append(f"Details im Report: {REPORT_SUFFIX}")
+    
+    # Telegram mag HTML, WhatsApp nicht so sehr. Wir machen es simpel.
+    # Für WhatsApp entfernen wir die HTML-Tags.
+    text_telegram = "\n".join(lines)
+    text_whatsapp = text_telegram.replace("<b>", "").replace("</b>", "")
+    
+    return text_telegram, text_whatsapp
+
+
 def main():
-    log.info(f"Starte Fadi Ranking v10.1 (Sektor-KGV) für {TODAY}")
+    log.info(f"Starte Fadi Ranking v10.2 (Qussai + Messenger) für {TODAY}")
     fg_score, fg_rating = get_fear_and_greed_index()
     tickers = fetch_combined_tickers()
     log.info(f"Gesamtanzahl Ticker: {len(tickers)}")
@@ -677,7 +771,7 @@ def main():
         dist_lines = ["  - keine Daten"]
 
     lines = [
-        f"# Fadi Ranking v10.1 (Qussai Sektor-KGV) – {TODAY}",
+        f"# Fadi Ranking v10.2 (Qussai Sektor-KGV) – {TODAY}",
         f"- **Fear & Greed Index:** {fg_score} ({fg_rating})",
         f"- **Bewertete Ticker:** {len(df)} / {len(tickers)}",
         f"- **Gewichtung:** 9 Kriterien à 11,1 % (Zielkurs via Sektor-KGV)",
@@ -717,6 +811,13 @@ def main():
             print(f"  {i}. {r['Ticker']:6s} {r['Fadi_Gesamt_Score']:5.1f}%  "
                   f"({int(r['Ziele_100_Prozent'])}/9 Ziele)  |  Upside: {r['Upside_Qussai_%']}%")
     print("="*70)
+
+    # --- MESSENGER SENDEN ---
+    if not df.empty:
+        log.info("Sende Messenger-Benachrichtigungen...")
+        msg_tg, msg_wa = format_messenger_summary(df, 10, len(tickers), fg_score, fg_rating)
+        send_telegram(msg_tg)
+        send_whatsapp(msg_wa)
 
 
 if __name__ == "__main__":

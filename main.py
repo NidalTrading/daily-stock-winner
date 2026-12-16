@@ -1,17 +1,23 @@
 # -*- coding: utf-8 -*-
 """
-Fadi Ranking v10.2 – Entscheidungsanalyse nach Fadi-Kriterien
-9 Kriterien (inkl. Qussai-Methode: Sektor-KGV * Forward EPS), gleichgewichtet.
-Bewertet ALLE Ticker (kein Filter) und rankt sie nach gewichtetem Score.
+Fadi Ranking v11.0 – Entscheidungsanalyse (Fadi + Qussai + Analysten + Benchmark)
+Kombiniert:
+  - Fadi-Score (9 Kriterien, gleichgewichtet)
+  - Qussai-Methode (Sektor-KGV * Forward EPS)
+  - Analysten-Heat (Upside + Rating + Revision)
+  - 52W-Filter (Kurs >= 60 % der 52W-Range)
+  - Zeitfenster-Ausschluss (1M/3M/6M >= -5 %, 1J > 0 %)
+  - Benchmark-Filter (Aktie muss SPY/QQQ/DIA/VTI in 1M/3M/6M/1J/3J schlagen)
+  - Finale Liste: bester Kandidat pro Sektor, der ALLE Filter erfüllt
 Inkl. Telegram & WhatsApp Benachrichtigung.
 """
 import os, sys, time, logging, threading
-from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from functools import lru_cache
 
 import pandas as pd
+import numpy as np
 import requests
 import yfinance as yf
 
@@ -27,9 +33,9 @@ os.makedirs(REPORTS_BASE_DIR, exist_ok=True)
 os.makedirs(REPORTS_DIR, exist_ok=True)
 
 TODAY = datetime.now().strftime("%Y-%m-%d")
-CSV_PATH = os.path.join(RESULTS_DIR, f"Fadi_Ranking_v102_{TODAY}.csv")
-LOG_PATH = os.path.join(RESULTS_DIR, f"Fadi_Ranking_v102_{TODAY}.log")
-REPORT_SUFFIX = "_fadi_ranking_v102.md"
+CSV_PATH = os.path.join(RESULTS_DIR, f"Fadi_Ranking_v110_{TODAY}.csv")
+LOG_PATH = os.path.join(RESULTS_DIR, f"Fadi_Ranking_v110_{TODAY}.log")
+REPORT_SUFFIX = "_fadi_ranking_v110.md"
 
 # Messenger Konfiguration
 ENABLE_TELEGRAM = True
@@ -71,9 +77,9 @@ SECTOR_PE = {
     "Real Estate": 18.0,
     "Basic Materials": 15.0,
 }
-QUSSAI_MAX_PE = 25.0  # Konservatives Deckel-KGV
+QUSSAI_MAX_PE = 25.0
 QUSSAI_MIN_PE = 10.0
-QUSSAI_DISCOUNT = 0.85 # 15% Abschlag auf Sektor-KGV
+QUSSAI_DISCOUNT = 0.85
 
 # 9 Kriterien
 CRITERIA = [
@@ -81,15 +87,44 @@ CRITERIA = [
     "FCF", "Kapitaleffizienz", "Moat", "Bewertung", "Zielkurs_Qussai"
 ]
 
+# Neue Filter-Parameter (v11.0)
+TOP_N_FADI = 100
+MIN_QUSSAI_UPSIDE = 0.0
+MIN_52W_POSITION = 0.60
+MAX_QUSSAI_UPSIDE = 500.0
+MIN_HEAT = 20.0
+MIN_1Y_RETURN = 0.0
+MIN_1M_RETURN = -5.0
+MIN_3M_RETURN = -5.0
+MIN_6M_RETURN = -5.0
+
+# Benchmarks & Zeitfenster
+BENCHMARKS = {"SP500": "SPY", "NASDAQ100": "QQQ", "DOW": "DIA", "FALLBACK": "VTI"}
+BENCHMARK_RETURNS = {}
+
+# Gewichte für Combined Score
+WEIGHT_UPSIDE = 0.40
+WEIGHT_RATING = 0.30
+WEIGHT_REVISION = 0.30
+WEIGHT_FADI_COMBINED = 0.50
+WEIGHT_HEAT_COMBINED = 0.30
+WEIGHT_MOMENTUM_COMBINED = 0.20
+
 COLUMNS = (
-    ["Ticker", "Name", "Sector", "Price", "MarketCap_B"]
+    ["Ticker", "Name", "Sector", "Benchmark", "Price", "MarketCap_B"]
     + [f"Score_{c}" for c in CRITERIA]
     + ["Fadi_Gesamt_Score", "Ziele_100_Prozent", "Ziele_Mindestens_80",
        "Staerkstes_Kriterium", "Schwaechstes_Kriterium"]
     + ["EPS_2028_Est", "Sektor_PE", "Fair_PE_Used", "Target_Price_Qussai", "Upside_Qussai_%",
-       "PEG", "Upside_DCF_%", "ROIC_%", "ROE_%", "NetMargin_%", 
-       "Fwd_EPS_Growth_%", "RevenueGrowth_%", "Hist_EPS_CAGR_%", 
-       "DebtToEquity_%", "CurrentRatio", "Fair_Value_DCF"]
+       "PEG", "Upside_DCF_%", "ROIC_%", "ROE_%", "NetMargin_%",
+       "Fwd_EPS_Growth_%", "RevenueGrowth_%", "Hist_EPS_CAGR_%",
+       "DebtToEquity_%", "CurrentRatio", "Fair_Value_DCF",
+       "Heat_Score", "Upside_Heat_%", "Rating_Score", "Revision", "Mean_Target",
+       "52W_High", "52W_Low", "52W_Pos_%", "Dist_52W_High_%",
+       "Momentum_1M_%", "Momentum_3M_%", "Momentum_6M_%", "Momentum_1J_%", "Momentum_3J_%",
+       "Benchmark_1M_%", "Benchmark_3M_%", "Benchmark_6M_%", "Benchmark_1J_%", "Benchmark_3J_%",
+       "Rel_1M_%", "Rel_3M_%", "Rel_6M_%", "Rel_1J_%", "Rel_3J_%",
+       "Combined_Score", "Analyst_Bestaetigt"]
 )
 
 csv_lock = threading.Lock()
@@ -100,11 +135,11 @@ logging.basicConfig(
     handlers=[logging.FileHandler(LOG_PATH, encoding="utf-8"),
               logging.StreamHandler(sys.stdout)]
 )
-log = logging.getLogger("fadi_ranking_v102")
+log = logging.getLogger("fadi_ranking_v110")
 
 USER_AGENT = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
               "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
-WIKI_HEADERS = {"User-Agent": "FadiRanking/10.2 (nidal.ali@gmail.com) Python-requests/2.31"}
+WIKI_HEADERS = {"User-Agent": "FadiRanking/11.0 (nidal.ali@gmail.com) Python-requests/2.31"}
 
 
 def safe_float(value, default=None):
@@ -226,8 +261,16 @@ def fetch_nasdaq100_tickers():
     return tickers
 
 
+def fetch_dow_tickers():
+    return [
+        "AAPL", "AMGN", "AXP", "BA", "CAT", "CRM", "CSCO", "CVX", "DIS", "DOW",
+        "GS", "HD", "HON", "IBM", "JNJ", "JPM", "KO", "MCD", "MMM", "MRK",
+        "MSFT", "NKE", "PG", "TRV", "UNH", "V", "VZ", "WBA", "WMT", "3M"
+    ]
+
+
 def fetch_combined_tickers():
-    return sorted(set(fetch_sp500_tickers() + fetch_nasdaq100_tickers()) - EXCLUDE_TICKERS)
+    return sorted(set(fetch_sp500_tickers() + fetch_nasdaq100_tickers() + fetch_dow_tickers()) - EXCLUDE_TICKERS)
 
 
 def get_fear_and_greed_index():
@@ -250,8 +293,76 @@ def get_fear_and_greed_index():
     return None, "N/A"
 
 
+def check_52w_position(info, current_price):
+    high = safe_float(info.get("fiftyTwoWeekHigh"))
+    low = safe_float(info.get("fiftyTwoWeekLow"))
+    if high is None or low is None or high <= low or current_price is None:
+        return False, high, low, None, None
+    position = (current_price - low) / (high - low)
+    dist_to_high = ((high / current_price) - 1.0) * 100.0
+    ok = position >= MIN_52W_POSITION
+    return ok, round(high, 2), round(low, 2), round(position * 100.0, 1), round(dist_to_high, 2)
+
+
+def calc_returns(ticker_obj, current_price, period="3y"):
+    out = {"1M": None, "3M": None, "6M": None, "1J": None, "3J": None}
+    try:
+        hist = ticker_obj.history(period=period, auto_adjust=True)
+        if hist is None or hist.empty or len(hist) < 2:
+            return out
+        closes = hist["Close"].dropna()
+        last = safe_float(closes.iloc[-1]) or current_price
+        if last is None or last <= 0:
+            return out
+        first = safe_float(closes.iloc[0])
+        if first and first > 0:
+            out["3J" if period == "3y" else "1J"] = round(((last / first) - 1.0) * 100.0, 1)
+        for key, days in (("6M", 126), ("3M", 63), ("1M", 21), ("1J", 252)):
+            if len(closes) > days:
+                ref = safe_float(closes.iloc[-days - 1])
+                if ref and ref > 0:
+                    out[key] = round(((last / ref) - 1.0) * 100.0, 1)
+    except Exception:
+        pass
+    return out
+
+
+def calc_benchmark_returns(ticker_symbol):
+    try:
+        bm = yf.Ticker(ticker_symbol)
+        hist = bm.history(period="3y", auto_adjust=True)
+        if hist is None or hist.empty or len(hist) < 2:
+            return {}
+        closes = hist["Close"].dropna()
+        last = safe_float(closes.iloc[-1])
+        if last is None or last <= 0:
+            return {}
+        out = {"1M": None, "3M": None, "6M": None, "1J": None, "3J": None}
+        first = safe_float(closes.iloc[0])
+        if first and first > 0:
+            out["3J"] = round(((last / first) - 1.0) * 100.0, 1)
+        for key, days in (("6M", 126), ("3M", 63), ("1M", 21), ("1J", 252)):
+            if len(closes) > days:
+                ref = safe_float(closes.iloc[-days - 1])
+                if ref and ref > 0:
+                    out[key] = round(((last / ref) - 1.0) * 100.0, 1)
+        return out
+    except Exception:
+        return {}
+
+
+def assign_benchmark(ticker, info):
+    if ticker in set(fetch_nasdaq100_tickers()):
+        return BENCHMARKS["NASDAQ100"]
+    if ticker in set(fetch_dow_tickers()):
+        return BENCHMARKS["DOW"]
+    if ticker in set(fetch_sp500_tickers()):
+        return BENCHMARKS["SP500"]
+    return BENCHMARKS["FALLBACK"]
+
+
 # ============================================================
-# 9 SCORE-FUNKTIONEN
+# 9 SCORE-FUNKTIONEN (Fadi + Qussai)
 # ============================================================
 
 def score_gewinn(net_income_latest):
@@ -347,35 +458,18 @@ def score_bewertung(peg, upside_pct):
 
 
 def score_qussai_kursziel(current_price, forward_eps, sector, eps_growth_pct):
-    """
-    Qussai-Methode: Kursziel = Zukunftsgewinn (2 Jahre) * faires Sektor-KGV
-    """
     if forward_eps is None or forward_eps <= 0 or current_price is None or current_price <= 0:
         return 50.0, None, None, None, None
-
-    # 1. Sektor-KGV ermitteln
     sector_pe = SECTOR_PE.get(sector, 18.0)
-
-    # 2. Konservativer Abschlag (Qussai: "oft konservativer als Peer-Durchschnitt")
     fair_pe = sector_pe * QUSSAI_DISCOUNT
-
-    # 3. Deckelung
     fair_pe = max(QUSSAI_MIN_PE, min(fair_pe, QUSSAI_MAX_PE))
-
-    # 4. Zukunftsgewinn extrapolieren (2 Jahre)
     if eps_growth_pct is None:
         eps_growth_pct = 10.0
-    safe_growth = min(eps_growth_pct, 50.0) 
+    safe_growth = min(eps_growth_pct, 50.0)
     growth_factor = (1 + (safe_growth / 100.0)) ** 2
     eps_2028_est = forward_eps * growth_factor
-
-    # 5. Kursziel berechnen
     target_price = eps_2028_est * fair_pe
-
-    # 6. Upside berechnen
     upside_pct = ((target_price / current_price) - 1.0) * 100.0
-
-    # 7. Score vergeben
     if upside_pct >= 50.0:
         score = 100.0
     elif upside_pct >= 30.0:
@@ -384,12 +478,60 @@ def score_qussai_kursziel(current_price, forward_eps, sector, eps_growth_pct):
         score = 50.0
     else:
         score = 0.0
-
     return score, eps_2028_est, sector_pe, fair_pe, target_price
 
 
 # ============================================================
-# DATEN-SAMMLUNG
+# ANALYSTEN-HEAT-SCORE
+# ============================================================
+
+def calc_heat(ticker_obj, info, current_price, market_cap):
+    targets = yf_get(ticker_obj, "analyst_price_targets", {})
+    if not targets or targets.get("mean") is None or targets.get("current") is None:
+        return None
+    mean_target = safe_float(targets.get("mean"))
+    current_target = safe_float(targets.get("current")) or current_price
+    if mean_target is None or current_target is None or current_target <= 0:
+        return None
+    upside = (mean_target - current_target) / current_target * 100.0
+
+    recs = yf_get(ticker_obj, "recommendations")
+    rating_score = 0.0
+    if recs is not None and not recs.empty:
+        latest = recs.iloc[0]
+        total = (latest.get("strongBuy", 0) + latest.get("buy", 0) +
+                 latest.get("hold", 0) + latest.get("sell", 0) +
+                 latest.get("strongSell", 0))
+        if total > 0:
+            rating_score = (
+                2 * latest.get("strongBuy", 0) + latest.get("buy", 0) -
+                latest.get("sell", 0) - 2 * latest.get("strongSell", 0)
+            ) / total
+
+    revision = 0
+    ud = yf_get(ticker_obj, "upgrades_downgrades")
+    if ud is not None and not ud.empty:
+        ud = ud.copy()
+        ud.index = pd.to_datetime(ud.index).tz_localize(None)
+        recent = ud[ud.index >= pd.Timestamp.now() - pd.DateOffset(days=90)]
+        if not recent.empty:
+            pt_diff = (pd.to_numeric(recent["currentPriceTarget"], errors="coerce") -
+                       pd.to_numeric(recent["priorPriceTarget"], errors="coerce")).dropna()
+            if not pt_diff.empty:
+                revision = int(np.sign(pt_diff.sum()))
+
+    heat = upside * WEIGHT_UPSIDE + rating_score * 100.0 * WEIGHT_RATING + revision * 10.0 * WEIGHT_REVISION
+    return {
+        "Heat_Score": round(heat, 2),
+        "Upside_Heat_%": round(upside, 2),
+        "Rating_Score": round(rating_score, 3),
+        "Revision": revision,
+        "Mean_Target": round(mean_target, 2),
+    }
+
+
+# ============================================================
+# DATEN-SAMMLUNG (Fadi-Metriken)
 # ============================================================
 
 def collect_metrics(ticker_obj, info, sector):
@@ -526,7 +668,7 @@ def collect_metrics(ticker_obj, info, sector):
     growth = min(max(base_growth, 0.0), 0.15)
     forward_pe = safe_float(info.get("forwardPE"), 0.0)
     m["peg"] = round(forward_pe / (growth * 100.0), 2) if (forward_pe > 0 and growth > 0) else None
-    
+
     fcf_vals = [float(v) for v in m["fcf_values"] if pd.notna(v) and float(v) > 0]
     m["upside_pct"] = None
     m["fair_value"] = None
@@ -561,6 +703,10 @@ def collect_metrics(ticker_obj, info, sector):
     return m
 
 
+# ============================================================
+# KOMBINIERTE ANALYSE
+# ============================================================
+
 def analyze_ticker(ticker):
     try:
         ticker_obj = yf.Ticker(ticker)
@@ -571,10 +717,33 @@ def analyze_ticker(ticker):
         market_cap = safe_float(info.get("marketCap"))
         if not current_price or not market_cap or market_cap < MIN_MARKET_CAP:
             return None
+
         sector = normalize_sector(info.get("sector", ""))
+        _, w52_high, w52_low, pos_52w, dist_high = check_52w_position(info, current_price)
+
+        returns = calc_returns(ticker_obj, current_price, period="3y")
+        r1m = returns["1M"]; r3m = returns["3M"]; r6m = returns["6M"]
+        r1j = returns["1J"]; r3j = returns["3J"]
+
+        # Ausschlusskriterium Zeitfenster
+        if (r1m is None or r1m < MIN_1M_RETURN or
+                r3m is None or r3m < MIN_3M_RETURN or
+                r6m is None or r6m < MIN_6M_RETURN or
+                r1j is None or r1j <= MIN_1Y_RETURN):
+            return None
+
+        # Benchmark-Filter
+        bm_symbol = assign_benchmark(ticker, info)
+        bm_returns = BENCHMARK_RETURNS.get(bm_symbol, {})
+        if bm_returns:
+            for key, val in (("1M", r1m), ("3M", r3m), ("6M", r6m), ("1J", r1j), ("3J", r3j)):
+                bm_val = bm_returns.get(key)
+                if bm_val is not None and val is not None and val < bm_val:
+                    return None
+
+        heat_data = calc_heat(ticker_obj, info, current_price, market_cap)
         m = collect_metrics(ticker_obj, info, sector)
 
-        # 9 Kriterien-Scores
         s1 = score_gewinn(m["ni_latest"])
         s2 = score_gewinntrend(m["ni_values"])
         s3 = score_wachstum(m["fwd_eps_growth_pct"], m["revenue_growth_pct"])
@@ -592,15 +761,12 @@ def analyze_ticker(ticker):
             "FCF": s5, "Kapitaleffizienz": s6, "Moat": s7, "Bewertung": s8,
             "Zielkurs_Qussai": s9
         }
-        
-        # Gleichgewichtung: 9 Kriterien
         total = sum(scores.values()) / 9.0
         ziele_100 = sum(1 for v in scores.values() if v >= 99.9)
         ziele_80 = sum(1 for v in scores.values() if v >= 80)
 
         best_names = [k for k, v in scores.items() if v >= 99.9]
         worst_names = [k for k, v in scores.items() if v <= 0.1]
-        
         best_str = ", ".join(best_names) if best_names else max(scores, key=scores.get)
         worst_str = ", ".join(worst_names) if worst_names else min(scores, key=scores.get)
 
@@ -608,10 +774,31 @@ def analyze_ticker(ticker):
         if target_qussai and current_price:
             target_upside = round(((target_qussai / current_price) - 1) * 100.0, 1)
 
+        heat_score = heat_data["Heat_Score"] if heat_data else None
+        upside_heat = heat_data["Upside_Heat_%"] if heat_data else None
+        rating_score = heat_data["Rating_Score"] if heat_data else None
+        revision = heat_data["Revision"] if heat_data else None
+        mean_target = heat_data["Mean_Target"] if heat_data else None
+
+        analyst_ok = (
+            heat_data is not None and
+            pos_52w is not None and pos_52w >= MIN_52W_POSITION * 100.0 and
+            target_upside is not None and target_upside > MIN_QUSSAI_UPSIDE and
+            heat_score is not None and heat_score >= MIN_HEAT
+        )
+
+        fadi_norm = total
+        heat_norm = clamp(heat_score * 0.8) if heat_score is not None else 0.0
+        mom_norm = clamp(r1j * 1.0) if r1j is not None else 0.0
+        combined = (WEIGHT_FADI_COMBINED * fadi_norm +
+                    WEIGHT_HEAT_COMBINED * heat_norm +
+                    WEIGHT_MOMENTUM_COMBINED * mom_norm)
+
         return {
             "Ticker": ticker,
             "Name": info.get("shortName") or info.get("longName") or ticker,
             "Sector": sector,
+            "Benchmark": bm_symbol,
             "Price": round(current_price, 2),
             "MarketCap_B": round(market_cap / 1e9, 2),
             "Score_Gewinn": round(s1, 1),
@@ -644,6 +831,32 @@ def analyze_ticker(ticker):
             "DebtToEquity_%": round(m["dte_pct"], 1) if m["dte_pct"] < 900 else None,
             "CurrentRatio": m["current_ratio"],
             "Fair_Value_DCF": m["fair_value"],
+            "Heat_Score": heat_score,
+            "Upside_Heat_%": upside_heat,
+            "Rating_Score": rating_score,
+            "Revision": revision,
+            "Mean_Target": mean_target,
+            "52W_High": w52_high,
+            "52W_Low": w52_low,
+            "52W_Pos_%": pos_52w,
+            "Dist_52W_High_%": dist_high,
+            "Momentum_1M_%": r1m,
+            "Momentum_3M_%": r3m,
+            "Momentum_6M_%": r6m,
+            "Momentum_1J_%": r1j,
+            "Momentum_3J_%": r3j,
+            "Benchmark_1M_%": bm_returns.get("1M"),
+            "Benchmark_3M_%": bm_returns.get("3M"),
+            "Benchmark_6M_%": bm_returns.get("6M"),
+            "Benchmark_1J_%": bm_returns.get("1J"),
+            "Benchmark_3J_%": bm_returns.get("3J"),
+            "Rel_1M_%": round(r1m - bm_returns.get("1M"), 1) if (r1m and bm_returns.get("1M") is not None) else None,
+            "Rel_3M_%": round(r3m - bm_returns.get("3M"), 1) if (r3m and bm_returns.get("3M") is not None) else None,
+            "Rel_6M_%": round(r6m - bm_returns.get("6M"), 1) if (r6m and bm_returns.get("6M") is not None) else None,
+            "Rel_1J_%": round(r1j - bm_returns.get("1J"), 1) if (r1j and bm_returns.get("1J") is not None) else None,
+            "Rel_3J_%": round(r3j - bm_returns.get("3J"), 1) if (r3j and bm_returns.get("3J") is not None) else None,
+            "Combined_Score": round(combined, 2),
+            "Analyst_Bestaetigt": analyst_ok,
         }
     except Exception as exc:
         log.debug(f"{ticker}: Fehler {exc}")
@@ -651,7 +864,30 @@ def analyze_ticker(ticker):
 
 
 # ============================================================
-# MESSENGER (TELEGRAM & WHATSAPP)
+# FINALE LISTE: bester pro Sektor
+# ============================================================
+
+def build_best_per_sector(confirmed):
+    if confirmed.empty:
+        return confirmed
+    confirmed = confirmed[confirmed["Analyst_Bestaetigt"] == True].copy()
+    if confirmed.empty:
+        return confirmed
+    df = confirmed.sort_values(
+        by=["Combined_Score", "Fadi_Gesamt_Score", "Heat_Score"],
+        ascending=[False, False, False]
+    ).reset_index(drop=True)
+    best_per_sector = df.drop_duplicates(subset="Sector", keep="first").reset_index(drop=True)
+    best_per_sector = best_per_sector.sort_values(
+        by=["Combined_Score", "Fadi_Gesamt_Score"],
+        ascending=[False, False]
+    ).reset_index(drop=True)
+    best_per_sector.index = best_per_sector.index + 1
+    return best_per_sector
+
+
+# ============================================================
+# MESSENGER (TELEGRAM & WHATSAPP) – LESBARKEIT OPTIMIERT
 # ============================================================
 
 def send_telegram(text):
@@ -664,7 +900,7 @@ def send_telegram(text):
         return
     try:
         res = requests.post(f"https://api.telegram.org/bot{token}/sendMessage",
-                            json={"chat_id": chat_id, "text": truncate_msg(text), "parse_mode": "HTML"}, 
+                            json={"chat_id": chat_id, "text": truncate_msg(text), "parse_mode": "HTML"},
                             timeout=15)
         if res.status_code != 200:
             log.warning(f"Telegram Fehler: {res.status_code} {res.text}")
@@ -701,43 +937,57 @@ def send_whatsapp(text):
     log.error("WhatsApp konnte nach 3 Versuchen nicht gesendet werden.")
 
 
-def format_messenger_summary(df, top_n, total_tickers, fg_score, fg_rating):
-    """Erstellt die formatierte Nachricht für Telegram/WhatsApp."""
+def format_messenger_summary(final_df, total_tickers, fg_score, fg_rating):
+    """Erstellt die formatierte Nachricht für Telegram/WhatsApp (lesbar, kompakt)."""
     fg_text = f"{fg_score} ({fg_rating})" if fg_score is not None else "N/A"
-    
+
     lines = [
-        f"<b>🏆 Fadi Ranking v10.2 (Qussai) | {TODAY}</b>",
-        f"Treffer: {len(df)}/{total_tickers} | F&G: {fg_text}",
+        f"🏆 <b>Fadi Ranking v11.0 | {TODAY}</b>",
+        f"F&amp;G: {fg_text} | Ticker: {total_tickers} | Final: {len(final_df)}",
         "",
-        f"<b>Top {top_n} (nach Fadi-Gesamtscore)</b>",
+        "<b>🏅 Bester pro Sektor (alle Filter)</b>",
     ]
 
-    for idx, (_, r) in enumerate(df.head(top_n).iterrows(), start=1):
+    for idx, (_, r) in enumerate(final_df.iterrows(), start=1):
         upside = r['Upside_Qussai_%']
         sign = "+" if upside and upside > 0 else ""
-        upside_str = f"{sign}{upside}%" if upside is not None else "N/A"
-        ziele = int(r['Ziele_100_Prozent'])
-        
+        upside_str = f"{sign}{upside:.1f}%" if upside is not None else "N/A"
+        rev = int(r['Revision']) if pd.notna(r['Revision']) else 0
         lines.append(
-            f"{idx}. <b>{r['Ticker']}</b> ({r['Sector']}) | Score: <b>{r['Fadi_Gesamt_Score']}%</b> | "
-            f"Ziele: {ziele}/9 | Qussai-Upside: <b>{upside_str}</b>"
+            f"{idx}. <b>{r['Ticker']}</b> ({r['Sector']}) | "
+            f"Combined: <b>{r['Combined_Score']:.1f}</b>"
         )
-        lines.append(f"   Kurs: ${r['Price']} -> Qussai-Ziel: ${r['Target_Price_Qussai']}")
+        lines.append(
+            f"   Fadi: {r['Fadi_Gesamt_Score']:.1f}% ({int(r['Ziele_100_Prozent'])}/9) | "
+            f"Heat: {r['Heat_Score']:.1f} | Qussai: {upside_str} | Rev: {rev:+d}"
+        )
+        lines.append(
+            f"   1J: {r['Momentum_1J_%']:+.1f}% | 3J: {r['Momentum_3J_%']:+.1f}% | "
+            f"52W-Pos: {r['52W_Pos_%']:.1f}%"
+        )
 
     lines.append("")
-    lines.append(f"Details im Report: {REPORT_SUFFIX}")
-    
-    # Telegram mag HTML, WhatsApp nicht so sehr. Wir machen es simpel.
-    # Für WhatsApp entfernen wir die HTML-Tags.
+    lines.append(f"📄 Report: {REPORT_SUFFIX}")
+
     text_telegram = "\n".join(lines)
-    text_whatsapp = text_telegram.replace("<b>", "").replace("</b>", "")
-    
+    text_whatsapp = text_telegram.replace("<b>", "").replace("</b>", "").replace("&amp;", "&")
     return text_telegram, text_whatsapp
 
 
+# ============================================================
+# MAIN
+# ============================================================
+
 def main():
-    log.info(f"Starte Fadi Ranking v10.2 (Qussai + Messenger) für {TODAY}")
+    global BENCHMARK_RETURNS
+    log.info(f"Starte Fadi Ranking v11.0 (Fadi + Qussai + Analysten + Benchmark) für {TODAY}")
     fg_score, fg_rating = get_fear_and_greed_index()
+
+    log.info("Lade Benchmark-Performance (SPY, QQQ, DIA, VTI)...")
+    for name, sym in BENCHMARKS.items():
+        BENCHMARK_RETURNS[sym] = calc_benchmark_returns(sym)
+        log.info(f"  {sym}: {BENCHMARK_RETURNS[sym]}")
+
     tickers = fetch_combined_tickers()
     log.info(f"Gesamtanzahl Ticker: {len(tickers)}")
 
@@ -754,68 +1004,78 @@ def main():
                     results.append(row)
                 time.sleep(REQUEST_DELAY)
 
-    df = pd.DataFrame(results, columns=COLUMNS)
-    if not df.empty:
-        df = df.sort_values(by=["Fadi_Gesamt_Score", "Ziele_100_Prozent", "Ziele_Mindestens_80"],
-                            ascending=[False, False, False])
+    df = pd.DataFrame(results)
+    if df.empty:
+        log.error("Keine Daten – Abbruch.")
+        return
+
+    # Sicherheitsfilter
+    df = df[
+        (df["Momentum_1M_%"] >= MIN_1M_RETURN) &
+        (df["Momentum_3M_%"] >= MIN_3M_RETURN) &
+        (df["Momentum_6M_%"] >= MIN_6M_RETURN) &
+        (df["Momentum_1J_%"] > MIN_1Y_RETURN)
+    ].reset_index(drop=True)
+
+    df_fadi_top = df.sort_values(by=["Fadi_Gesamt_Score", "Ziele_100_Prozent"],
+                                 ascending=[False, False]).head(TOP_N_FADI).reset_index(drop=True)
+
+    confirmed = df_fadi_top[df_fadi_top["Analyst_Bestaetigt"]].copy()
+
+    final = build_best_per_sector(confirmed)
 
     with csv_lock:
         df.to_csv(CSV_PATH, index=False, encoding="utf-8")
+        df_fadi_top.to_csv(CSV_PATH.replace(".csv", "_fadi_top100.csv"), index=False, encoding="utf-8")
+        confirmed.to_csv(CSV_PATH.replace(".csv", "_confirmed.csv"), index=False, encoding="utf-8")
+        final.to_csv(CSV_PATH.replace(".csv", "_final.csv"), index=False, encoding="utf-8")
 
     report_path = os.path.join(REPORTS_DIR, f"{TODAY}{REPORT_SUFFIX}")
 
-    if not df.empty:
-        dist = df["Ziele_100_Prozent"].value_counts().sort_index(ascending=False)
-        dist_lines = [f"  - **{int(k)}/9 Ziele zu 100 %:** {v} Aktien" for k, v in dist.items()]
-    else:
-        dist_lines = ["  - keine Daten"]
-
     lines = [
-        f"# Fadi Ranking v10.2 (Qussai Sektor-KGV) – {TODAY}",
+        f"# Fadi Ranking v11.0 (Qussai + Analysten + Benchmark) – {TODAY}",
         f"- **Fear & Greed Index:** {fg_score} ({fg_rating})",
         f"- **Bewertete Ticker:** {len(df)} / {len(tickers)}",
-        f"- **Gewichtung:** 9 Kriterien à 11,1 % (Zielkurs via Sektor-KGV)",
+        f"- **Ausschluss:** 1M/3M/6M ≥ {MIN_1M_RETURN} %, 1J > {MIN_1Y_RETURN} %",
+        f"- **Benchmark-Filter:** Aktie ≥ Benchmark in 1M/3M/6M/1J/3J",
+        f"- **Bestätigt:** {len(confirmed)} | **Final (1 pro Sektor):** {len(final)}",
         "",
-        "## Verteilung: Wie viele Aktien erreichen wie viele Ziele zu 100 %?",
-    ] + dist_lines + [
+        "## Finale Liste (bester pro Sektor, alle Filter erfüllt)",
         "",
-        "## Top 20 nach Fadi-Gesamt-Score",
     ]
-
-    if df.empty:
-        lines.append("_Keine Daten._")
-    else:
-        for idx, (_, r) in enumerate(df.head(20).iterrows(), start=1):
-            lines.append(
-                f"{idx}. **{r['Ticker']}** ({r['Name']}) – {r['Sector']} | "
-                f"**Gesamt: {r['Fadi_Gesamt_Score']} %** | "
-                f"**{int(r['Ziele_100_Prozent'])}/9 Ziele zu 100 %** | "
-                f"Qussai-Kursziel: ${r['Target_Price_Qussai']} ({r['Upside_Qussai_%']}%) | "
-                f"Stärkstes: {r['Staerkstes_Kriterium']} | "
-                f"Schwächstes: {r['Schwaechstes_Kriterium']}"
-            )
+    for i, (_, r) in enumerate(final.iterrows(), 1):
+        rev = int(r['Revision']) if pd.notna(r['Revision']) else 0
+        lines.append(
+            f"{i}. **{r['Ticker']}** ({r['Name']}) – **{r['Sector']}** | "
+            f"Benchmark: {r['Benchmark']} | Combined: **{r['Combined_Score']}** | "
+            f"Fadi: {r['Fadi_Gesamt_Score']}% ({int(r['Ziele_100_Prozent'])}/9) | "
+            f"Heat: {r['Heat_Score']} | 1J: {r['Momentum_1J_%']:+.1f}% | "
+            f"3J: {r['Momentum_3J_%']:+.1f}% | 52W-Pos: {r['52W_Pos_%']}% | "
+            f"Qussai-Upside: {r['Upside_Qussai_%']:+.1f}% | Rev: {rev:+d}"
+        )
 
     with open(report_path, "w", encoding="utf-8") as f:
         f.write("\n".join(lines))
-    
-    print("\n" + "="*70)
-    print(f"FERTIG. {len(df)} Aktien bewertet.")
-    if not df.empty:
-        top = df.iloc[0]
-        print(f"\nBESTE AKTIE: {top['Ticker']} ({top['Name']})")
-        print(f"  Fadi-Gesamt-Score: {top['Fadi_Gesamt_Score']} %")
-        print(f"  Ziele zu 100 %:    {int(top['Ziele_100_Prozent'])}/9")
-        print(f"  Qussai-Upside:     {top['Upside_Qussai_%']} %")
-        print("\nTop 10:")
-        for i, (_, r) in enumerate(df.head(10).iterrows(), 1):
-            print(f"  {i}. {r['Ticker']:6s} {r['Fadi_Gesamt_Score']:5.1f}%  "
-                  f"({int(r['Ziele_100_Prozent'])}/9 Ziele)  |  Upside: {r['Upside_Qussai_%']}%")
-    print("="*70)
+
+    print("\n" + "=" * 100)
+    print(f"FERTIG. {len(df)} Ticker nach Ausschluss → {len(confirmed)} bestätigt → {len(final)} final (1 pro Sektor).")
+    print("\nFinale Liste (1 bester pro Sektor, alle Filter erfüllt):")
+    for i, (_, r) in enumerate(final.iterrows(), 1):
+        print(f"  {i:2d}. {r['Ticker']:6s} | {r['Sector']:22s} | BM: {r['Benchmark']:4s} | "
+              f"Combined: {r['Combined_Score']:6.2f} | Fadi: {r['Fadi_Gesamt_Score']:5.1f}% | "
+              f"Heat: {r['Heat_Score']:6.2f} | 1J: {r['Momentum_1J_%']:+6.1f}% | "
+              f"3J: {r['Momentum_3J_%']:+7.1f}%")
+    print("=" * 100)
+    print(f"CSV (all): {CSV_PATH}")
+    print(f"CSV (Top 100 Fadi): {CSV_PATH.replace('.csv', '_fadi_top100.csv')}")
+    print(f"CSV (bestätigt): {CSV_PATH.replace('.csv', '_confirmed.csv')}")
+    print(f"CSV (final): {CSV_PATH.replace('.csv', '_final.csv')}")
+    print(f"Report: {report_path}")
 
     # --- MESSENGER SENDEN ---
-    if not df.empty:
+    if not final.empty:
         log.info("Sende Messenger-Benachrichtigungen...")
-        msg_tg, msg_wa = format_messenger_summary(df, 10, len(tickers), fg_score, fg_rating)
+        msg_tg, msg_wa = format_messenger_summary(final, len(tickers), fg_score, fg_rating)
         send_telegram(msg_tg)
         send_whatsapp(msg_wa)
 

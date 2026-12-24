@@ -23,6 +23,9 @@ import numpy as np
 import requests
 import yfinance as yf
 
+from dotenv import load_dotenv
+load_dotenv()
+
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 RESULTS_DIR = os.path.join(SCRIPT_DIR, "results")
 REPORTS_BASE_DIR = os.path.join(SCRIPT_DIR, "reports")
@@ -91,7 +94,7 @@ CRITERIA = [
     "FCF", "Kapitaleffizienz", "Moat", "Bewertung", "Zielkurs_Qussai"
 ]
 
-# Neue Filter-Parameter (v11.0)
+# Filter-Parameter (v11.0)
 TOP_N_FADI = 100
 MIN_QUSSAI_UPSIDE = 0.0
 MIN_52W_POSITION = 0.60
@@ -966,7 +969,7 @@ def send_email(subject, text):
 
 
 def format_messenger_summary(final_df, total_tickers, fg_score, fg_rating):
-    """Erstellt die formatierte Nachricht für Telegram/WhatsApp/E-Mail (lesbar, kompakt)."""
+    """Erstellt die formatierte Nachricht für Telegram/WhatsApp/E-Mail."""
     fg_text = f"{fg_score} ({fg_rating})" if fg_score is not None else "N/A"
 
     lines = [
@@ -976,13 +979,20 @@ def format_messenger_summary(final_df, total_tickers, fg_score, fg_rating):
         "<b>🏅 Bester pro Sektor (alle Filter)</b>",
     ]
 
+    tickers_summary = []
+
     for idx, (_, r) in enumerate(final_df.iterrows(), start=1):
         upside = r['Upside_Qussai_%']
         sign = "+" if upside and upside > 0 else ""
         upside_str = f"{sign}{upside:.1f}%" if upside is not None else "N/A"
         rev = int(r['Revision']) if pd.notna(r['Revision']) else 0
+        tickers_summary.append(str(r['Ticker']))
+
+        # Ticker fett + Code-Block für Telegram (grau hinterlegt) + 🔥
+        ticker_bold = f"<b>🔥 <code>{r['Ticker']}</code></b>"
+
         lines.append(
-            f"{idx}. <b>{r['Ticker']}</b> ({r['Sector']}) | "
+            f"{idx}. {ticker_bold} ({r['Sector']}) | "
             f"Combined: <b>{r['Combined_Score']:.1f}</b>"
         )
         lines.append(
@@ -996,9 +1006,20 @@ def format_messenger_summary(final_df, total_tickers, fg_score, fg_rating):
 
     lines.append("")
     lines.append(f"📄 Report: {REPORT_SUFFIX}")
+    lines.append("")
+    lines.append(f"<b>📌 Zusammenfassung:</b> {', '.join(tickers_summary)}")
 
     text_telegram = "\n".join(lines)
-    text_whatsapp = text_telegram.replace("<b>", "").replace("</b>", "").replace("&amp;", "&")
+
+    # WhatsApp/E-Mail: HTML entfernen, Ticker mit *...* für WhatsApp-Fett
+    text_whatsapp = (
+        text_telegram
+        .replace("<b>", "*")
+        .replace("</b>", "*")
+        .replace("<code>", "")
+        .replace("</code>", "")
+        .replace("&amp;", "&")
+    )
     return text_telegram, text_whatsapp
 
 
@@ -1082,6 +1103,11 @@ def main():
             f"Qussai-Upside: {r['Upside_Qussai_%']:+.1f}% | Rev: {rev:+d}"
         )
 
+    # Zusammenfassung am Ende des Reports
+    tickers_only = ", ".join(final["Ticker"].astype(str).tolist())
+    lines.append("")
+    lines.append(f"**📌 Zusammenfassung:** {tickers_only}")
+
     with open(report_path, "w", encoding="utf-8") as f:
         f.write("\n".join(lines))
 
@@ -1094,6 +1120,7 @@ def main():
               f"Heat: {r['Heat_Score']:6.2f} | 1J: {r['Momentum_1J_%']:+6.1f}% | "
               f"3J: {r['Momentum_3J_%']:+7.1f}%")
     print("=" * 100)
+    print(f"Zusammenfassung: {tickers_only}")
     print(f"CSV (all): {CSV_PATH}")
     print(f"CSV (Top 100 Fadi): {CSV_PATH.replace('.csv', '_fadi_top100.csv')}")
     print(f"CSV (bestätigt): {CSV_PATH.replace('.csv', '_confirmed.csv')}")

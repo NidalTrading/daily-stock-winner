@@ -14,3 +14,5 @@
 5. **CAH** (Cardinal Health, Inc.) – **Healthcare** | Benchmark: SPY | Combined: **51.45** | Fadi: 70.7% (4/9) | Heat: 36.32 | 1J: +36.8% | 3J: +187.0% | 52W-Pos: 92.3% | Qussai-Upside: +98.6% | Rev: +1
 6. **EMR** (Emerson Electric Company) – **Industrials** | Benchmark: SPY | Combined: **51.19** | Fadi: 80.3% (3/9) | Heat: 26.35 | 1J: +23.6% | 3J: +77.3% | 52W-Pos: 84.1% | Qussai-Upside: +87.7% | Rev: +1
 7. **DRI** (Darden Restaurants, Inc.) – **Consumer Cyclical** | Benchmark: SPY | Combined: **45.68** | Fadi: 68.4% (3/9) | Heat: 20.62 | 1J: +32.7% | 3J: +63.4% | 52W-Pos: 89.3% | Qussai-Upside: +22.8% | Rev: -1
+
+**📌 Zusammenfassung:** P, LNG, NUE, DIS, CAH, EMR, DRI

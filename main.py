@@ -9,9 +9,11 @@ Kombiniert:
   - Zeitfenster-Ausschluss (1M/3M/6M >= -5 %, 1J > 0 %)
   - Benchmark-Filter (Aktie muss SPY/QQQ/DIA/VTI in 1M/3M/6M/1J/3J schlagen)
   - Finale Liste: bester Kandidat pro Sektor, der ALLE Filter erfüllt
-Inkl. Telegram & WhatsApp Benachrichtigung.
+Inkl. Telegram, WhatsApp & E-Mail Benachrichtigung.
 """
-import os, sys, time, logging, threading
+import os, sys, time, logging, threading, smtplib
+from email.mime.text import MIMEText
+from email.mime.multipart import MIMEMultipart
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from functools import lru_cache
@@ -40,6 +42,8 @@ REPORT_SUFFIX = "_fadi_ranking_v110.md"
 # Messenger Konfiguration
 ENABLE_TELEGRAM = True
 ENABLE_WHATSAPP = True
+ENABLE_EMAIL = True
+EMAIL_RECIPIENT = "nidal.ali@gmail.com"
 MAX_MSG_LEN = 3500
 
 MAX_WORKERS = 3
@@ -887,7 +891,7 @@ def build_best_per_sector(confirmed):
 
 
 # ============================================================
-# MESSENGER (TELEGRAM & WHATSAPP) – LESBARKEIT OPTIMIERT
+# MESSENGER (TELEGRAM, WHATSAPP & E-MAIL)
 # ============================================================
 
 def send_telegram(text):
@@ -937,8 +941,32 @@ def send_whatsapp(text):
     log.error("WhatsApp konnte nach 3 Versuchen nicht gesendet werden.")
 
 
+def send_email(subject, text):
+    if not ENABLE_EMAIL:
+        return
+    sender = os.getenv("EMAIL_SENDER")
+    password = os.getenv("EMAIL_PASSWORD")
+    recipient = EMAIL_RECIPIENT
+    if not sender or not password:
+        log.warning("E-Mail nicht konfiguriert: EMAIL_SENDER oder EMAIL_PASSWORD fehlt.")
+        return
+    try:
+        msg = MIMEMultipart()
+        msg["From"] = sender
+        msg["To"] = recipient
+        msg["Subject"] = subject
+        msg.attach(MIMEText(text, "plain", "utf-8"))
+        with smtplib.SMTP("smtp.gmail.com", 587, timeout=20) as server:
+            server.starttls()
+            server.login(sender, password)
+            server.send_message(msg)
+        log.info(f"E-Mail erfolgreich an {recipient} gesendet.")
+    except Exception as exc:
+        log.error(f"E-Mail Versand fehlgeschlagen: {exc}")
+
+
 def format_messenger_summary(final_df, total_tickers, fg_score, fg_rating):
-    """Erstellt die formatierte Nachricht für Telegram/WhatsApp (lesbar, kompakt)."""
+    """Erstellt die formatierte Nachricht für Telegram/WhatsApp/E-Mail (lesbar, kompakt)."""
     fg_text = f"{fg_score} ({fg_rating})" if fg_score is not None else "N/A"
 
     lines = [
@@ -1078,6 +1106,7 @@ def main():
         msg_tg, msg_wa = format_messenger_summary(final, len(tickers), fg_score, fg_rating)
         send_telegram(msg_tg)
         send_whatsapp(msg_wa)
+        send_email(f"Fadi Ranking v11.0 – {TODAY}", msg_wa)
 
 
 if __name__ == "__main__":

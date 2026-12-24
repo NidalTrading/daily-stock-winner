@@ -3,3 +3,4 @@ requests
 yfinance
 lxml
 html5lib
+python-dotenv

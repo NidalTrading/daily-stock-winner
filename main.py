@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-Fadi Ranking v12.0 – Entscheidungsanalyse (Fadi + Qussai + Analysten + Benchmark)
+Fadi Ranking v12.1 – Entscheidungsanalyse (Fadi + Qussai + Analysten + Benchmark + Earnings)
 Kombiniert:
   - Fadi-Score (9 Kriterien, gleichgewichtet)
   - Qussai-Methode (Sektor-KGV * Forward EPS)
@@ -8,48 +8,26 @@ Kombiniert:
   - 52W-Filter (Kurs >= 60 % der 52W-Range)
   - Zeitfenster-Ausschluss (1M/3M/6M >= -5 %, 1J > 0 %)
   - Benchmark-Filter (Aktie muss den jeweils relevanten Benchmark in 1M/3M/6M/1J/3J schlagen)
+  - Earnings-Filter (Sperr-Zone vor dem nächsten Bericht & 1T Bestätigungs-Puffer danach)
   - Finale Liste: bester Kandidat pro Sektor, der ALLE Filter erfüllt
 Inkl. Telegram, WhatsApp & E-Mail Benachrichtigung.
 
+Änderungen v12.1 (gegenüber v12.0):
+  - NEU: Earnings-Status über yfinance (get_earnings_dates + calendar Fallback)
+  - NEU: Sperr-Filter (REQUIRE_EARNINGS_SAFE=True, vor=45T, nach>=1T, frisch<=14T)
+  - NEU: Earnings-Badges in CSV, Konsole, Markdown-Report, Telegram, WhatsApp & E-Mail
+
 Änderungen v12.0 (gegenüber v11.3):
-  - FIX: Moat-Normierung – kumulative prozentuale Erfassung (erreichte Punkte /
-         maximal erreichbare Punkte der tatsächlich bewerteten Komponenten)
-         statt 8/moat_components. Belohnt keine Datenlücken mehr.
-  - FIX: Dow-Jones-Liste – WMT (Walmart) wieder aufgenommen, DOW (Dow Inc.)
-         entfernt (kein Dow-Mitglied mehr). 30 Mitglieder, Stand 2025/2026.
-  - FIX: Qussai-Logik konsistent – bei fehlendem EPS-Wachstum wird der
-         Score auf 0 gesetzt (nicht 50) und target_upside bleibt None.
-         Klare Semantik: "keine Daten = keine Bewertung = 0 Punkte".
-         Zusätzlich: analyst_ok prüft target_upside explizit – Ticker ohne
-         Qussai-Bewertung werden nicht bestätigt.
-  - FIX: Markdown-Report None-sicher – _fmt_num() wird auch im Report
-         verwendet. Kein TypeError mehr bei r3j = None.
-  - DOC: Moat-Normierung, Qussai-Semantik und Dow-Liste im Docstring
-         dokumentiert.
-
-Änderungen v11.3 (gegenüber v11.2):
-  - FIX: Telegram-Markup entflochten (kein <b><code> mehr)
-  - FIX: assign_benchmark-Priorität DOW > NDX > SP500 > FALLBACK
-  - FIX: Dow-Liste aktualisiert (SHW, NVDA, CRM rein, WBA raus)
-  - FIX: Qussai – kein pauschales 10 %-Wachstum mehr
-  - FIX: Moat – fehlende Werte übersprungen
-  - FIX: 3J-Benchmark-Filter konfigurierbar (REQUIRE_ALL_BENCHMARK_WINDOWS)
-  - FIX: HTML-Entity-Reparatur, WhatsApp-None-Guard
-  - OPT: Logging auf INFO, Ausschlusszähler, Top-15 im Report
-
-Änderungen v11.2 (gegenüber v11.1):
-  - FIX: LIFO-Stack in _strip_unclosed_tags
-  - FIX: html.escape für dynamische Werte
-  - FIX: Telegram ok:false-Erkennung
-  - FIX: "3M"-Tippfehler entfernt
-  - FIX: Benchmark-Filter konsistent (alle fünf Fenster)
-  - OPT: Revision gewichtet (clip(ups - downs, -3, 3))
+  - FIX: Moat-Normierung – kumulative prozentuale Erfassung
+  - FIX: Dow-Jones-Liste – WMT rein, DOW raus (30 Mitglieder)
+  - FIX: Qussai-Logik konsistent (Score 0, target_upside=None bei fehlendem EPS-Wachstum)
+  - FIX: Markdown-Report None-sicher (_fmt_num())
 """
 import os, sys, time, logging, threading, smtplib, re
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime
+from datetime import datetime, timezone
 from functools import lru_cache
 from html import escape as html_escape
 
@@ -73,9 +51,9 @@ os.makedirs(REPORTS_BASE_DIR, exist_ok=True)
 os.makedirs(REPORTS_DIR, exist_ok=True)
 
 TODAY = datetime.now().strftime("%Y-%m-%d")
-CSV_PATH = os.path.join(RESULTS_DIR, f"Fadi_Ranking_v120_{TODAY}.csv")
-LOG_PATH = os.path.join(RESULTS_DIR, f"Fadi_Ranking_v120_{TODAY}.log")
-REPORT_SUFFIX = "_fadi_ranking_v120.md"
+CSV_PATH = os.path.join(RESULTS_DIR, f"Fadi_Ranking_v121_{TODAY}.csv")
+LOG_PATH = os.path.join(RESULTS_DIR, f"Fadi_Ranking_v121_{TODAY}.log")
+REPORT_SUFFIX = "_fadi_ranking_v121.md"
 
 # Messenger Konfiguration
 ENABLE_TELEGRAM = True
@@ -129,7 +107,7 @@ CRITERIA = [
     "FCF", "Kapitaleffizienz", "Moat", "Bewertung", "Zielkurs_Qussai"
 ]
 
-# Filter-Parameter (v12.0)
+# Filter-Parameter
 TOP_N_FADI = 100
 MIN_QUSSAI_UPSIDE = 0.0
 MAX_QUSSAI_UPSIDE = 500.0
@@ -144,6 +122,12 @@ MIN_6M_RETURN = -5.0
 # vergleichbar sein. Wenn False (Default), wird 3J nur geprüft, wenn beide
 # Werte vorhanden sind.
 REQUIRE_ALL_BENCHMARK_WINDOWS = False
+
+# Earnings-Filter & Hinweise (v12.1)
+REQUIRE_EARNINGS_SAFE = True      # True = Aktien in Sperr-Zone werden hart ausgeschlossen
+EARNINGS_DAYS_BEFORE = 45         # Ausgewogener Puffer: X Tage VOR dem nächsten Bericht (60 für streng)
+EARNINGS_MIN_DAYS_AFTER = 1       # Bestätigungs-Puffer: mindestens X Tag(e) NACH dem Bericht
+EARNINGS_FRESH_DAYS = 14          # Sweet Spot: bis X Tage nach dem Bericht als "FRISCH" markieren
 
 # Benchmarks & Zeitfenster
 BENCHMARKS = {"SP500": "SPY", "NASDAQ100": "QQQ", "DOW": "DIA", "FALLBACK": "VTI"}
@@ -176,7 +160,9 @@ COLUMNS = (
        "Momentum_1M_%", "Momentum_3M_%", "Momentum_6M_%", "Momentum_1J_%", "Momentum_3J_%",
        "Benchmark_1M_%", "Benchmark_3M_%", "Benchmark_6M_%", "Benchmark_1J_%", "Benchmark_3J_%",
        "Rel_1M_%", "Rel_3M_%", "Rel_6M_%", "Rel_1J_%", "Rel_3J_%",
-       "Combined_Score", "Analyst_Bestaetigt"]
+       "Combined_Score", "Analyst_Bestaetigt",
+       "Last_Earnings", "Next_Earnings", "Days_Since_Earnings", "Days_To_Earnings",
+       "Earnings_Status", "Earnings_Hint", "Earnings_OK"]
 )
 
 csv_lock = threading.Lock()
@@ -187,11 +173,11 @@ logging.basicConfig(
     handlers=[logging.FileHandler(LOG_PATH, encoding="utf-8"),
               logging.StreamHandler(sys.stdout)]
 )
-log = logging.getLogger("fadi_ranking_v120")
+log = logging.getLogger("fadi_ranking_v121")
 
 USER_AGENT = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
               "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
-WIKI_HEADERS = {"User-Agent": "FadiRanking/12.0 (nidal.ali@gmail.com) Python-requests/2.31"}
+WIKI_HEADERS = {"User-Agent": "FadiRanking/12.1 (nidal.ali@gmail.com) Python-requests/2.31"}
 
 # Zähler für Ausschlussgründe
 EXCLUSION_COUNTS = {}
@@ -384,8 +370,6 @@ def fetch_nasdaq100_tickers():
 def fetch_dow_tickers():
     """
     Dow Jones Industrial Average – Stand 2025/2026 (30 Mitglieder).
-    v12.0: WMT (Walmart) wieder aufgenommen, DOW (Dow Inc.) entfernt
-    (kein Dow-Mitglied mehr). 3M = MMM (nicht "3M").
     """
     return [
         "AAPL", "AMGN", "AMZN", "AXP", "BA", "CAT", "CRM", "CSCO", "CVX", "DIS",
@@ -399,7 +383,7 @@ def fetch_combined_tickers():
 
 
 # ============================================================
-# MARKT-DATEN
+# MARKT-DATEN & EARNINGS
 # ============================================================
 
 def get_fear_and_greed_index():
@@ -489,6 +473,74 @@ def assign_benchmark(ticker):
     if ticker in SP500_SET:
         return BENCHMARKS["SP500"]
     return BENCHMARKS["FALLBACK"]
+
+
+def get_earnings_status(ticker_obj):
+    """
+    Prüft letzten und nächsten Quartalsbericht über yfinance.
+    Gibt Tage, Status-Code, Hinweis-Badge und Freigabe (Earnings_OK) zurück.
+    """
+    now = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    last_date = None
+    next_date = None
+
+    try:
+        ed = ticker_obj.get_earnings_dates(limit=8)
+        if ed is not None and not ed.empty:
+            dates = sorted([
+                d.to_pydatetime().astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+                for d in ed.index
+            ])
+            past = [d for d in dates if d <= now]
+            future = [d for d in dates if d > now]
+            if past:
+                last_date = past[-1]
+            if future:
+                next_date = future[0]
+    except Exception:
+        pass
+
+    if next_date is None:
+        try:
+            cal = ticker_obj.calendar
+            if isinstance(cal, dict) and cal.get("Earnings Date"):
+                cd = cal["Earnings Date"][0]
+                next_date = datetime(cd.year, cd.month, cd.day, tzinfo=timezone.utc)
+        except Exception:
+            pass
+
+    days_since_last = (now - last_date).days if last_date else None
+    days_to_next = (next_date - now).days if next_date else None
+
+    if days_to_next is not None and days_to_next <= EARNINGS_DAYS_BEFORE:
+        status = "WAIT_BEFORE"
+        hint = f"⚠️ Warten: Bericht in {days_to_next}T"
+        trade_ok = False
+    elif days_since_last is not None and days_since_last < EARNINGS_MIN_DAYS_AFTER:
+        status = "WAIT_CONFIRM"
+        hint = "⏳ Warten: Heute Zahlen (1T Bestätigung abwarten)"
+        trade_ok = False
+    elif days_since_last is not None and days_since_last <= EARNINGS_FRESH_DAYS:
+        status = "FRESH_OK"
+        next_txt = f" | Nächster in {days_to_next}T" if days_to_next is not None else ""
+        hint = f"✅ Frisch ({days_since_last}T alt){next_txt}"
+        trade_ok = True
+    else:
+        last_txt = f"{days_since_last}T alt" if days_since_last is not None else "n/a"
+        next_txt = f"in {days_to_next}T" if days_to_next is not None else "n/a"
+        status = "OK"
+        hint = f"ℹ️ Letzter: {last_txt} | Nächster: {next_txt}"
+        trade_ok = True
+
+    return {
+        "Last_Earnings": last_date.strftime("%Y-%m-%d") if last_date else None,
+        "Next_Earnings": next_date.strftime("%Y-%m-%d") if next_date else None,
+        "Days_Since_Earnings": days_since_last,
+        "Days_To_Earnings": days_to_next,
+        "Earnings_Status": status,
+        "Earnings_Hint": hint,
+        "Earnings_OK": trade_ok,
+    }
 
 
 # ============================================================
@@ -585,16 +637,10 @@ def score_bewertung(peg, upside_pct):
 def score_qussai_kursziel(current_price, forward_eps, sector, eps_growth_pct):
     """
     Qussai-Methode: Sektor-KGV * Forward EPS * (1 + Wachstum)^2.
-
-    v12.0: Konsistente Semantik bei fehlendem EPS-Wachstum:
-      - Score = 0 (nicht 50) – "keine Daten = keine Bewertung"
-      - target_upside bleibt None -> Ticker wird in analyst_ok nicht bestätigt
-      - Kein Widerspruch mehr zwischen "neutralem Score" und "target_upside=None"
     """
     if forward_eps is None or forward_eps <= 0 or current_price is None or current_price <= 0:
         return 0.0, None, None, None, None
     if eps_growth_pct is None:
-        # Keine Wachstumsdaten -> keine Qussai-Bewertung moeglich
         return 0.0, None, SECTOR_PE.get(sector, 18.0), None, None
     sector_pe = SECTOR_PE.get(sector, 18.0)
     fair_pe = sector_pe * QUSSAI_DISCOUNT
@@ -685,7 +731,7 @@ def calc_heat(ticker_obj, info, current_price, market_cap):
 
 
 # ============================================================
-# DATEN-SAMMLUNG (Fadi-Metriken) – None bleibt None
+# DATEN-SAMMLUNG (Fadi-Metriken)
 # ============================================================
 
 def collect_metrics(ticker_obj, info, sector):
@@ -694,12 +740,10 @@ def collect_metrics(ticker_obj, info, sector):
     cashflow = yf_get(ticker_obj, "cashflow")
     balance = yf_get(ticker_obj, "balance_sheet")
 
-    # --- Gewinn / Gewinntrend ---
     ni = row_value(income, ["Net Income", "Net Income Common Stockholders", "NetIncome"])
     m["ni_latest"] = safe_float(ni.iloc[-1]) if not ni.empty else None
     m["ni_values"] = ni.tail(4).values.tolist() if not ni.empty else []
 
-    # --- Wachstum ---
     rg = safe_float(info.get("revenueGrowth"))
     m["revenue_growth_pct"] = rg * 100.0 if rg is not None else None
 
@@ -711,7 +755,6 @@ def collect_metrics(ticker_obj, info, sector):
         eg = safe_float(info.get("earningsGrowth"))
         m["fwd_eps_growth_pct"] = eg * 100.0 if eg is not None else None
 
-    # --- Hist. EPS-CAGR ---
     eps_series = row_value(income, ["Diluted EPS", "Basic EPS", "EPS"])
     m["eps_cagr_pct"] = None
     for n_years, tail in ((4, 5), (3, 3)):
@@ -722,7 +765,6 @@ def collect_metrics(ticker_obj, info, sector):
                 m["eps_cagr_pct"] = (((vals[-1] / vals[0]) ** (1 / n)) - 1) * 100.0
                 break
 
-    # --- Bilanz ---
     equity = row_value(balance, ["Stockholders Equity", "Total Stockholder Equity",
                                  "Common Stock Equity", "Total Equity"])
     eq_vals = equity.tail(4).values if not equity.empty else []
@@ -740,7 +782,6 @@ def collect_metrics(ticker_obj, info, sector):
     else:
         m["current_ratio"] = None
 
-    # --- FCF ---
     if sector == "Real Estate":
         fcf = row_value(cashflow, ["Funds From Operations", "FFO",
                                    "Cash Flow From Continuing Operating Activities"])
@@ -755,7 +796,6 @@ def collect_metrics(ticker_obj, info, sector):
                 fcf = ocf.loc[common] - capex.loc[common].abs()
     m["fcf_values"] = fcf.tail(4).values.tolist() if not fcf.empty else []
 
-    # --- ROIC ---
     if sector == "Financial Services":
         m["roic_pct"] = None
     else:
@@ -780,7 +820,6 @@ def collect_metrics(ticker_obj, info, sector):
     roe_raw = safe_float(info.get("returnOnEquity"))
     m["roe_pct"] = round(roe_raw * 100.0, 1) if roe_raw is not None else None
 
-    # --- Moat (v12.0: kumulative prozentuale Erfassung) ---
     revenue_growth = safe_float(info.get("revenueGrowth"))
     net_margin = safe_float(info.get("profitMargins"))
     roe = safe_float(info.get("returnOnEquity"))
@@ -833,7 +872,6 @@ def collect_metrics(ticker_obj, info, sector):
     m["moat_points"] = moat_points
     m["moat_possible"] = moat_possible
 
-    # --- PEG ---
     growth_candidates = []
     if m["fwd_eps_growth_pct"] is not None and m["fwd_eps_growth_pct"] > 0:
         growth_candidates.append(min(m["fwd_eps_growth_pct"] / 100.0, 0.50))
@@ -846,7 +884,6 @@ def collect_metrics(ticker_obj, info, sector):
     forward_pe = safe_float(info.get("forwardPE"), 0.0)
     m["peg"] = round(forward_pe / (growth * 100.0), 2) if (forward_pe > 0 and growth > 0) else None
 
-    # --- DCF ---
     fcf_vals = [float(v) for v in m["fcf_values"] if pd.notna(v) and float(v) > 0]
     m["upside_pct"] = None
     m["fair_value"] = None
@@ -904,7 +941,6 @@ def analyze_ticker(ticker):
         r1m = returns["1M"]; r3m = returns["3M"]; r6m = returns["6M"]
         r1j = returns["1J"]; r3j = returns["3J"]
 
-        # Ausschlusskriterium Zeitfenster
         if r1m is None or r1m < MIN_1M_RETURN:
             _excl("momentum_1M")
             return None
@@ -918,7 +954,6 @@ def analyze_ticker(ticker):
             _excl("momentum_1J")
             return None
 
-        # Benchmark-Filter
         bm_symbol = assign_benchmark(ticker)
         bm_returns = BENCHMARK_RETURNS.get(bm_symbol, {})
         if not bm_returns:
@@ -939,6 +974,12 @@ def analyze_ticker(ticker):
                 return None
 
         heat_data = calc_heat(ticker_obj, info, current_price, market_cap)
+
+        earnings = get_earnings_status(ticker_obj)
+        if REQUIRE_EARNINGS_SAFE and not earnings["Earnings_OK"]:
+            _excl(f"earnings_{earnings['Earnings_Status']}")
+            return None
+
         m = collect_metrics(ticker_obj, info, sector)
 
         s1 = score_gewinn(m["ni_latest"])
@@ -1050,6 +1091,7 @@ def analyze_ticker(ticker):
             "Rel_3J_%": _rel(r3j, bm_returns.get("3J")),
             "Combined_Score": round(combined, 2),
             "Analyst_Bestaetigt": analyst_ok,
+            **earnings,
         }
     except Exception as exc:
         log.debug(f"{ticker}: Fehler {exc}")
@@ -1178,9 +1220,9 @@ def format_messenger_summary(final_df, total_tickers, fg_score, fg_rating):
     fg_text = f"{fg_score} ({fg_rating})" if fg_score is not None else "N/A"
 
     lines = [
-        f"🏆 <b>Fadi Ranking v12.0 | {TODAY}</b>",
+        f"🏆 <b>Fadi Ranking v12.1 | {TODAY}</b>",
         f"F&amp;G: {html_escape(str(fg_text))} | Ticker: {total_tickers} | Final: {len(final_df)}",
-        f"<i>Revision-Metrik: Upgrade-/Downgrade-Zählung (90 T, −3…+3)</i>",
+        f"<i>Earnings-Filter: vor≥{EARNINGS_DAYS_BEFORE}T | nach≥{EARNINGS_MIN_DAYS_AFTER}T</i>",
         "",
         "<b>🏅 Bester pro Sektor (alle Filter)</b>",
     ]
@@ -1210,6 +1252,8 @@ def format_messenger_summary(final_df, total_tickers, fg_score, fg_rating):
             f"3J: {_fmt_num(r.get('Momentum_3J_%'), plus=True)}% | "
             f"52W-Pos: {_fmt_num(r.get('52W_Pos_%'))}%"
         )
+        earnings_hint = html_escape(str(r.get("Earnings_Hint", "ℹ️ Earnings: n/a")))
+        lines.append(f"   📅 {earnings_hint}")
 
     lines.append("")
     lines.append(f"📄 Report: {REPORT_SUFFIX}")
@@ -1236,7 +1280,9 @@ def format_messenger_summary(final_df, total_tickers, fg_score, fg_rating):
 
 def main():
     global BENCHMARK_RETURNS, SP500_SET, NDX_SET, DOW_SET
-    log.info(f"Starte Fadi Ranking v12.0 (Fadi + Qussai + Analysten + Benchmark) für {TODAY}")
+    log.info(f"Starte Fadi Ranking v12.1 (Fadi + Qussai + Analysten + Benchmark + Earnings) für {TODAY}")
+    log.info(f"Earnings-Filter: REQUIRE_EARNINGS_SAFE={REQUIRE_EARNINGS_SAFE} "
+             f"(vor={EARNINGS_DAYS_BEFORE}T, nach>={EARNINGS_MIN_DAYS_AFTER}T, frisch<={EARNINGS_FRESH_DAYS}T)")
 
     SP500_SET = set(fetch_sp500_tickers())
     NDX_SET = set(fetch_nasdaq100_tickers())
@@ -1303,16 +1349,14 @@ def main():
     report_path = os.path.join(REPORTS_DIR, f"{TODAY}{REPORT_SUFFIX}")
 
     lines = [
-        f"# Fadi Ranking v12.0 (Qussai + Analysten + Benchmark) – {TODAY}",
+        f"# Fadi Ranking v12.1 (Qussai + Analysten + Benchmark + Earnings) – {TODAY}",
         f"- **Fear & Greed Index:** {fg_score} ({fg_rating})",
         f"- **Bewertete Ticker:** {len(df)} / {len(tickers)}",
         f"- **Ausschluss:** 1M/3M/6M ≥ {MIN_1M_RETURN} %, 1J > {MIN_1Y_RETURN} %",
         f"- **Benchmark-Filter:** Aktie ≥ zugewiesener Benchmark in 1M/3M/6M/1J "
         f"(3J optional, REQUIRE_ALL={REQUIRE_ALL_BENCHMARK_WINDOWS})",
-        f"- **Revision-Metrik:** Upgrade-/Downgrade-Zählung (90 T, geclippt auf −3…+3) "
-        f"– *nicht* vergleichbar mit v11.0",
-        f"- **Moat-Normierung:** kumulativ (Punkte / maximal erreichbare Punkte der bewerteten Komponenten)",
-        f"- **Qussai bei fehlendem EPS-Wachstum:** Score 0, target_upside=None (konsistent)",
+        f"- **Earnings-Filter:** `REQUIRE_EARNINGS_SAFE={REQUIRE_EARNINGS_SAFE}` "
+        f"(vor={EARNINGS_DAYS_BEFORE}T, nach≥{EARNINGS_MIN_DAYS_AFTER}T, frisch≤{EARNINGS_FRESH_DAYS}T)",
         f"- **Bestätigt:** {len(confirmed)} | **Final (1 pro Sektor):** {len(final)}",
         "",
         "## Ausschlussgründe (Top 15)",
@@ -1334,7 +1378,8 @@ def main():
             f"Fadi: {_fmt_num(r['Fadi_Gesamt_Score'])}% ({int(r['Ziele_100_Prozent'])}/9) | "
             f"Heat: {_fmt_num(r['Heat_Score'])} | 1J: {_fmt_num(r['Momentum_1J_%'], plus=True)}% | "
             f"3J: {_fmt_num(r['Momentum_3J_%'], plus=True)}% | 52W-Pos: {_fmt_num(r['52W_Pos_%'])}% | "
-            f"Qussai-Upside: {_fmt_num(r['Upside_Qussai_%'], plus=True)}% | Rev: {rev:+d}"
+            f"Qussai-Upside: {_fmt_num(r['Upside_Qussai_%'], plus=True)}% | Rev: {rev:+d} | "
+            f"Earnings: {r.get('Earnings_Hint', 'n/a')}"
         )
 
     tickers_only = ", ".join(final["Ticker"].astype(str).tolist())
@@ -1344,7 +1389,7 @@ def main():
     with open(report_path, "w", encoding="utf-8") as f:
         f.write("\n".join(lines))
 
-    print("\n" + "=" * 100)
+    print("\n" + "=" * 110)
     print(f"FERTIG. {len(df)} Ticker nach Ausschluss → {len(confirmed)} bestätigt → {len(final)} final (1 pro Sektor).")
     print("\nFinale Liste (1 bester pro Sektor, alle Filter erfüllt):")
     for i, (_, r) in enumerate(final.iterrows(), 1):
@@ -1353,8 +1398,8 @@ def main():
               f"Fadi: {_fmt_num(r['Fadi_Gesamt_Score'])}% | "
               f"Heat: {_fmt_num(r['Heat_Score'], '.2f')} | "
               f"1J: {_fmt_num(r['Momentum_1J_%'], '+.1f')}% | "
-              f"3J: {_fmt_num(r['Momentum_3J_%'], '+.1f')}%")
-    print("=" * 100)
+              f"{r.get('Earnings_Hint', '')}")
+    print("=" * 110)
     print(f"Zusammenfassung: {tickers_only}")
     print(f"CSV (all): {CSV_PATH}")
     print(f"CSV (Top 100 Fadi): {CSV_PATH.replace('.csv', '_fadi_top100.csv')}")
@@ -1367,7 +1412,7 @@ def main():
         msg_tg, msg_wa = format_messenger_summary(final, len(tickers), fg_score, fg_rating)
         send_telegram(msg_tg)
         send_whatsapp(msg_wa)
-        send_email(f"Fadi Ranking v12.0 – {TODAY}", msg_wa)
+        send_email(f"Fadi Ranking v12.1 – {TODAY}", msg_wa)
 
 
 if __name__ == "__main__":
